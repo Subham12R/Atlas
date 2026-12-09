@@ -60,8 +60,8 @@ Design goal: **nothing above the adapter layer needs provider-specific SDK logic
 - **Document drafts** — choose a research brief, comparison, decision memo, or README; review the complete Markdown draft and destination before explicitly saving
 - **Voice typing** — mic-button dictation: records audio in the renderer and transcribes it via Groq's `whisper-large-v3-turbo` API (see [Feature flows](#feature-flows))
 - **Persistent memory (the brain)** — optional semantic chat recall, rolling summaries, and a lightweight entity/relation graph. Memory stores the user's own words (not injected instructions or attached file bodies), summarizes with the chat's own cloud provider in the background after the reply, and deleting a chat deletes its memory
-- **Selected-document index** — explicitly selected `.txt`/`.md` files (up to 1 MiB each; UTF-8, UTF-16 and Windows-1252 are read), searchable locally by all query words with source/chunk IDs; not automatic chat retrieval or folder crawling
-- **Attachments** — up to 5 text/code files per message (5 MiB each, 10 MiB total) plus images; unsupported types such as PDF/Office are reported rather than silently dropped
+- **Document Library and hybrid retrieval (`main`)** — index selected text-layer PDFs, `.txt`, and `.md` files. Search the library by keyword, or ask a question in Brain-enabled chat to retrieve relevant passages with `[D#]` citations and PDF page numbers. See [how document retrieval works](#document-library-and-retrieval).
+- **Attachments** — up to 5 text, code, or text-layer PDF files per message (5 MiB of text each, 10 MiB total), plus images. On `main`, the composer extracts text from PDFs up to 25 MiB; attaching a PDF is separate from indexing it in the Document Library. Office files are not supported.
 - **Local runtime control** — opt-in start/status/stop for an already-installed Ollama on macOS ARM64; Atlas stops only the process it started and never downloads models
 - **Provider settings UI** — save API keys, test connections, configure the custom cloud endpoint and the local LLM base URL/model from Profile → Advanced
 - **Chat library** — pin, search, and manage conversation history (synced to server-side `chats.db`)
@@ -70,7 +70,7 @@ Design goal: **nothing above the adapter layer needs provider-specific SDK logic
 
 ### Not included
 
-Research Nodes/workspaces, PDF/Office ingestion, automatic document writes, arbitrary shell/code execution, and model-selected tools for OpenRouter/local models are not available. Drafts remain chat artifacts until the user confirms a destination and save. The per-thread graph API exists, but a graph visualization UI, MCP/custom Skills, Atlas-managed cloud models, subscriptions, and usage quotas are not shipped.
+Research Nodes/workspaces, OCR for scanned PDFs, Office document ingestion, automatic document writes, arbitrary shell/code execution, and model-selected tools for OpenRouter/local models are not available. Drafts remain chat artifacts until the user confirms a destination and save. The per-thread graph API exists, but a graph visualization UI, MCP/custom Skills, Atlas-managed cloud models, subscriptions, and usage quotas are not shipped.
 
 ---
 
@@ -317,7 +317,15 @@ All knobs live in `.env` (see `server/.env.example`):
 | `BRAIN_CONTEXT_BUDGET` | `2000` | Max chars of recalled context per turn |
 | `BRAIN_CHUNK_CHARS` | `800` | Hard cap on chunk size before re-windowing |
 
-If the summarizer provider is not configured, or local Auto disables enrichment, the brain degrades to **RAG-only** rather than failing. The selected-document index is separate from automatic chat-memory recall; indexing a document does not make it part of every prompt.
+If the summarizer provider is not configured, or local Auto disables enrichment, the brain degrades to **RAG-only** rather than failing.
+
+### Document Library and retrieval
+
+Use the Document Library to index a file you explicitly select. Atlas does not crawl folders. The desktop app extracts selectable text from PDFs locally, preserving page numbers; it supports PDFs up to 25 MiB and `.txt`/`.md` files up to 1 MiB. The extracted text sent to the local index is capped at 1 MiB per document. Scanned PDFs without a text layer are not supported.
+
+The library’s keyword search is separate from retrieval in Brain-enabled chat. Chat ranks relevant passages using vector similarity, BM25 keyword search, and entity-graph matches, combining the results with reciprocal rank fusion. Relevant passages can be cited as `[D1]`, `[D2]`, and so on, with the file name and PDF page number. Indexing a file does not put its full text into every prompt; when a cloud model is selected, relevant retrieved passages can be sent to that provider. Removing an index leaves the original file untouched.
+
+See the [retrieval implementation](server/brain/documents.py) and [PDF citation test](server/tests/test_retrieval.py).
 
 ---
 
@@ -523,7 +531,7 @@ With the brain enabled, **both** modes write to and recall from global memory. S
 | `GET` | `/threads/{id}/summary` | Thread rolling summary |
 | `GET` | `/threads/{id}/graph` | Thread entity/relation graph |
 | `DELETE` | `/threads/{id}` | Forget one chat's memory (called when a chat is deleted) |
-| `GET/POST/DELETE` | `/documents[/{source_id}]` | List/index/delete selected text documents; deletion leaves the original file untouched |
+| `GET/POST/DELETE` | `/documents[/{source_id}]` | List/index/delete selected documents; indexing accepts text, including locally extracted PDF text |
 | `GET` | `/documents/search?q=` | Search indexed text (all words, any order; exact phrase ranked first) with source and chunk IDs |
 | `GET/POST` | `/chats` | Read/write chat library (desktop sync) |
 | `POST` | `/account/reset` | Wipe credentials, chats, and brain memory |
@@ -590,7 +598,7 @@ A `v*` tag matching `apps/desktop/package.json` triggers [the macOS ARM64 workfl
 
 The `v1.0.2` build predates the fix for explicitly selected cloud models in Auto; `v1.0.4` and later include it along with Auto cloud opt-in, reasoning levels, and per-turn conversation context (`v1.0.3` was not published separately). `v1.0.5` adds conversation context to Research answers. `v1.0.6` adds one-click keyless web search, a Thinking panel, and fixes Research planning with local models. `v1.0.7` makes Auto web search work, resolves follow-ups in Search, caps local-model context and runaway thinking, and adds an in-app update check against GitHub Releases. `v1.0.8` fixes empty answers from small local thinking models and stops web answers from being recalled from memory. A downloaded DMG contains only the source at its release tag, not later working-tree changes.
 
-A downloaded DMG contains only the source at its release tag—not subsequent merged PRs or uncommitted fixes. `npm run dev` exercises the current checkout, not an already-installed app; verify the release tag or make a new packaged build before comparing UI behavior.
+The [v1.0.8 download](https://github.com/Subham12R/Atlas/releases/tag/v1.0.8) predates the PDF indexing, hybrid document retrieval, and page citations described above. To try them, run the current `main` checkout using [Quick start](#quick-start); an installed app does not pick up changes from the repository.
 
 ## Roadmap vs current build
 

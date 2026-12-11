@@ -184,6 +184,14 @@ class BaseAdapter(ABC):
     capabilities = AdapterCapabilities()
     # User-selected reasoning level (see reasoning.py); set per request by the API.
     reasoning: str | None = None
+    # Ordinary chat's system prompt: a string or a zero-argument callable (so the date it
+    # names stays current). Set by the factory on chat adapters only; agent runs and the
+    # summarizer supply their own instructions.
+    system_prompt = None
+
+    def chat_system(self) -> str | None:
+        prompt = self.system_prompt
+        return (prompt() if callable(prompt) else prompt) or None
 
     async def run_turn(self, messages: list[TurnMessage], tools: list[dict]) -> AdapterTurn:
         """Provider-native calls when supported; never execute a tool here."""

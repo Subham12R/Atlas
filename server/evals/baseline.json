@@ -1,0 +1,26 @@
+{
+  "note": "Floors for the offline (hashing-embedder) suites, set a little under the 2026-12-11 scores (raised the same day after relevance scoring). Raise them when retrieval improves; never lower one to make a change pass without saying why.",
+  "min": {
+    "routing.accuracy": 1.0,
+    "memory.overall.recall_at_6": 0.66,
+    "memory.overall.mrr": 0.69,
+    "memory.overall.precision": 0.6,
+    "memory.overall.freshness": 1.0,
+    "memory.by_category.keyword.recall_at_6": 1.0,
+    "memory.by_category.cross_chat.recall_at_6": 0.85,
+    "documents.overall.recall_at_4": 0.77,
+    "documents.overall.mrr": 0.73,
+    "documents.by_category.direct.recall_at_4": 1.0,
+    "answers_oracle.overall.accuracy": 0.63,
+    "answers_oracle.overall.citation_precision": 0.88,
+    "memory.scoring.auc": 0.68,
+    "documents.scoring.auc": 0.78,
+    "answers_oracle.overall.grounded_claim_rate": 0.95
+  },
+  "max": {
+    "routing.policy_violations": 0,
+    "memory.overall.false_recall_rate": 0.25,
+    "documents.overall.false_recall_rate": 0.34,
+    "answers_oracle.overall.invalid_citation_rate": 0.0
+  }
+}

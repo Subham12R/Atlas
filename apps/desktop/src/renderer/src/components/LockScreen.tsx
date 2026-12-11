@@ -99,17 +99,17 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
     }
   }
 
-  if (signedInName === undefined) return <div className="h-full w-full bg-[#FAF9F6] dark:bg-[#171717]" />
+  if (signedInName === undefined) return <div className="h-full w-full bg-[#FFFFFF] dark:bg-background" />
 
   if (signedInName) {
     return (
-      <div className="h-full w-full flex items-center justify-center bg-[#FAF9F6] dark:bg-[#171717] select-none">
+      <div className="h-full w-full flex items-center justify-center bg-[#FFFFFF] dark:bg-background select-none">
         <form onSubmit={handleUnlock} className="w-full max-w-sm flex flex-col items-center gap-6 px-6">
           <div className="text-center space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight text-[#2E2E2D] dark:text-[#EAE8E3]">
+            <h1 className="text-2xl font-bold tracking-tight text-[#27272A] dark:text-foreground">
               Welcome back, {signedInName}
             </h1>
-            <p className="text-xs text-[#6E6D6A] dark:text-[#9E9D9A]">
+            <p className="text-xs text-[#71717A] dark:text-muted-foreground">
               Enter your app password to open Atlas
             </p>
           </div>
@@ -124,7 +124,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
               }}
               placeholder="Password"
               aria-label="App password"
-              className="w-full h-10 rounded-xl px-3.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] outline-none focus:ring-1 focus:ring-[#6E6D6A] dark:focus:ring-[#9E9D9A] transition-all"
+              className="w-full h-10 rounded-xl px-3.5 bg-[#F4F4F5] dark:bg-muted text-sm font-medium text-[#27272A] dark:text-foreground outline-none focus:ring-1 focus:ring-[#71717A] dark:focus:ring-muted-foreground transition-all"
             />
             {error && (
               <p role="alert" className="text-xs text-[#E0533C] dark:text-[#F87171] mt-1 font-semibold">
@@ -134,7 +134,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
             <button
               type="submit"
               disabled={checking || !password}
-              className="w-full h-10 mt-2 rounded-xl bg-[#2E2E2D] dark:bg-[#EAE8E3] text-white dark:text-[#1A1A19] text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full h-10 mt-2 rounded-xl bg-[#27272A] dark:bg-foreground text-white dark:text-card text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {checking ? 'Unlocking...' : 'Unlock'}
             </button>
@@ -145,13 +145,13 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
   }
 
   return (
-    <div className="h-full w-full flex items-center justify-center bg-[#FAF9F6] dark:bg-[#171717] select-none">
+    <div className="h-full w-full flex items-center justify-center bg-[#FFFFFF] dark:bg-background select-none">
       <div className="w-full max-w-sm flex flex-col items-center gap-6 px-6">
         <div className="text-center space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight text-[#2E2E2D] dark:text-[#EAE8E3]">
+          <h1 className="text-2xl font-bold tracking-tight text-[#27272A] dark:text-foreground">
             {mode === 'login' ? 'Welcome Back' : 'Create Account'}
           </h1>
-          <p className="text-xs text-[#6E6D6A] dark:text-[#9E9D9A]">
+          <p className="text-xs text-[#71717A] dark:text-muted-foreground">
             {mode === 'login'
               ? 'Enter your credentials to access Atlas'
               : 'Fill in details to set up your profile'}
@@ -172,7 +172,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
                 setError(null)
               }}
               placeholder="Full name"
-              className="w-full h-10 rounded-xl px-3.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] outline-none focus:ring-1 focus:ring-[#6E6D6A] dark:focus:ring-[#9E9D9A] transition-all"
+              className="w-full h-10 rounded-xl px-3.5 bg-[#F4F4F5] dark:bg-muted text-sm font-medium text-[#27272A] dark:text-foreground outline-none focus:ring-1 focus:ring-[#71717A] dark:focus:ring-muted-foreground transition-all"
             />
           )}
 
@@ -185,7 +185,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
               setError(null)
             }}
             placeholder="Email address"
-            className="w-full h-10 rounded-xl px-3.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] outline-none focus:ring-1 focus:ring-[#6E6D6A] dark:focus:ring-[#9E9D9A] transition-all"
+            className="w-full h-10 rounded-xl px-3.5 bg-[#F4F4F5] dark:bg-muted text-sm font-medium text-[#27272A] dark:text-foreground outline-none focus:ring-1 focus:ring-[#71717A] dark:focus:ring-muted-foreground transition-all"
           />
 
           <input
@@ -196,7 +196,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
               setError(null)
             }}
             placeholder="Password"
-            className="w-full h-10 rounded-xl px-3.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] outline-none focus:ring-1 focus:ring-[#6E6D6A] dark:focus:ring-[#9E9D9A] transition-all"
+            className="w-full h-10 rounded-xl px-3.5 bg-[#F4F4F5] dark:bg-muted text-sm font-medium text-[#27272A] dark:text-foreground outline-none focus:ring-1 focus:ring-[#71717A] dark:focus:ring-muted-foreground transition-all"
           />
 
           {mode === 'register' && (
@@ -208,7 +208,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
                 setError(null)
               }}
               placeholder="Confirm password"
-              className="w-full h-10 rounded-xl px-3.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] outline-none focus:ring-1 focus:ring-[#6E6D6A] dark:focus:ring-[#9E9D9A] transition-all"
+              className="w-full h-10 rounded-xl px-3.5 bg-[#F4F4F5] dark:bg-muted text-sm font-medium text-[#27272A] dark:text-foreground outline-none focus:ring-1 focus:ring-[#71717A] dark:focus:ring-muted-foreground transition-all"
             />
           )}
 
@@ -226,7 +226,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
                 ? !email || !password
                 : !name || !email || !password || !confirmPassword)
             }
-            className="w-full h-10 mt-2 rounded-xl bg-[#2E2E2D] dark:bg-[#EAE8E3] text-white dark:text-[#1A1A19] text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full h-10 mt-2 rounded-xl bg-[#27272A] dark:bg-foreground text-white dark:text-card text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {checking
               ? checking && mode === 'login'
@@ -245,7 +245,7 @@ export default function LockScreen({ onUnlock }: LockScreenProps): React.JSX.Ele
             setPassword('')
             setConfirmPassword('')
           }}
-          className="text-xs font-semibold text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer"
+          className="text-xs font-semibold text-[#71717A] dark:text-muted-foreground hover:text-[#27272A] dark:hover:text-foreground transition-colors cursor-pointer"
         >
           {mode === 'login' ? "Don't have an account? Sign Up" : 'Already have an account? Log In'}
         </button>

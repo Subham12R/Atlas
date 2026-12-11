@@ -147,8 +147,26 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(created['config'].automatic_function_calling.disable)
 
     async def test_unknown_routed_and_local_models_are_not_advertised(self):
-        self.assertFalse(OpenRouterAdapter('fake').capabilities.tool_calls)
-        self.assertFalse(LocalAdapter().capabilities.tool_calls)
+        from unittest import mock
+        import tool_support
+        with mock.patch.object(tool_support, 'openrouter_tool_models', return_value=set()), \
+                mock.patch.object(tool_support, 'ollama_capabilities', return_value=['completion']):
+            self.assertFalse(OpenRouterAdapter('fake').capabilities.tool_calls)
+            self.assertFalse(LocalAdapter().capabilities.tool_calls)
+
+    async def test_routed_and_local_models_advertise_tools_when_the_runtime_says_so(self):
+        from unittest import mock
+        import tool_support
+        with mock.patch.object(tool_support, 'openrouter_tool_models', return_value={'openai/gpt-4o'}), \
+                mock.patch.object(tool_support, 'ollama_capabilities', return_value=['completion', 'tools']):
+            self.assertTrue(OpenRouterAdapter('fake', 'openai/gpt-4o').capabilities.tool_calls)
+            self.assertFalse(OpenRouterAdapter('fake', 'some/text-only').capabilities.tool_calls)
+            self.assertTrue(LocalAdapter(model='qwen3:8b').capabilities.tool_calls)
+
+    def test_ollama_root_only_for_ollama_port(self):
+        import tool_support
+        self.assertEqual(tool_support.ollama_root('http://localhost:11434/v1'), 'http://localhost:11434')
+        self.assertIsNone(tool_support.ollama_root('http://localhost:1234/v1'))
 
 
 if __name__ == '__main__':

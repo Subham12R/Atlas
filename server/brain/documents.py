@@ -14,7 +14,8 @@ import uuid
 
 from .chunking import chunk_pages
 from .graph import graph_chunks, link_chunk, unlink_chunks
-from .hybrid import fts_query, query_terms, rrf
+from . import scoring
+from .hybrid import covers, fts_query, query_terms, rrf
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
 
@@ -112,7 +113,8 @@ class Documents:
         return hits[:limit]
 
     def retrieve(self, query: str, query_vec: list[float] | None, k: int = 4,
-                 max_distance: float | None = None, entity_distance: float = 0.3) -> list[dict]:
+                 max_distance: float | None = None, entity_distance: float = 0.3,
+                 min_score: float | None = None) -> list[dict]:
         """Passages for a chat answer: vector + BM25 + entity-graph candidates, rank-fused.
 
         A passage must earn its place: close in meaning (within `max_distance`), or
@@ -123,26 +125,27 @@ class Documents:
             return []
         pool = max(k * 4, 16)
         dense: list[int] = []
+        distances: dict[int, float] = {}
         if query_vec is not None:
-            dense = [r['cid'] for r in self.con.execute(
-                'SELECT rowid AS cid, distance FROM vec_doc_chunks WHERE embedding MATCH ? '
-                'ORDER BY distance LIMIT ?', (_pack(query_vec), pool))
-                if max_distance is None or r['distance'] <= max_distance]
+            for r in self.con.execute(
+                    'SELECT rowid AS cid, distance FROM vec_doc_chunks WHERE embedding MATCH ? '
+                    'ORDER BY distance LIMIT ?', (_pack(query_vec), pool)):
+                if max_distance is None or r['distance'] <= max_distance:
+                    dense.append(r['cid'])
+                    distances[r['cid']] = r['distance']
         keyword: list[int] = []
         match = fts_query(query)
         terms = query_terms(query)
         # One stray shared word is not relevance: short questions need all their content
-        # words, longer ones at least 60% of them.
-        needed = len(terms) if len(terms) <= 3 else -(-len(terms) * 3 // 5)
+        # words, longer ones at least 60% of them (an identifier-like term counts alone).
         if match:
             for row in self.con.execute(
                     'SELECT rowid AS cid, text FROM document_chunks_fts WHERE document_chunks_fts MATCH ? '
                     'ORDER BY bm25(document_chunks_fts) LIMIT ?', (match, pool)):
-                lowered = row['text'].lower()
-                if sum(1 for term in terms if re.search(rf'(?<!\w){re.escape(term)}', lowered)) >= needed:
+                if covers(row['text'], terms):
                     keyword.append(row['cid'])
         graph = graph_chunks(self.con, query, query_vec, _pack, pool, entity_distance)
-        fused = rrf(dense, keyword, graph)[:k]
+        fused = rrf(dense, keyword, graph)[:k * 2]
         if not fused:
             return []
         marks = ','.join('?' * len(fused))
@@ -150,12 +153,24 @@ class Documents:
             f'''SELECT c.id, c.source_id, c.text, c.page, d.name FROM document_chunks c
                 JOIN documents d ON d.source_id = c.source_id WHERE c.id IN ({marks})''', fused)}
         out = []
+        floor = scoring.MIN_SCORE if min_score is None else min_score
+        weights = scoring.term_weights(self.con, 'document_chunks_fts', terms)
         for chunk_id in fused:
             row = rows.get(chunk_id)
             if row is None:
                 continue
+            scored = scoring.score_hit(row['text'], query, distances.get(chunk_id), max_distance,
+                                       graph=chunk_id in graph, weights=weights)
+            if scored['score'] < floor:
+                continue
             out.append({'chunk_id': chunk_id, 'source_id': row['source_id'], 'name': row['name'],
-                        'page': row['page'], 'text': row['text'],
+                        'page': row['page'], 'text': row['text'], **scored,
                         'via': [label for label, ids in (('meaning', dense), ('keywords', keyword),
                                                          ('graph', graph)) if chunk_id in ids]})
-        return out
+        # With a strong lexical/semantic match, omit weak tail passages that would
+        # consume the answer's context budget. Keep ambiguous candidate sets for recall.
+        if out and out[0]['confidence'] == 'high' and keyword:
+            out.sort(key=lambda hit: hit['score'], reverse=True)
+            if len(out) >= k and len(out) > 1 and out[0]['score'] > out[1]['score']:
+                out = [hit for hit in out if hit['score'] >= out[0]['score'] * 0.62]
+        return out[:k]

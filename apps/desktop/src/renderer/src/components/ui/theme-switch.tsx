@@ -19,7 +19,7 @@ const ThemeSwitch = ({ className, ...props }: React.HTMLAttributes<HTMLButtonEle
     <button
       onClick={() => setTheme(checked ? 'light' : 'dark')}
       className={cn(
-        'p-1.5 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer flex items-center justify-center shrink-0',
+        'p-1.5 rounded-lg hover:bg-[#F4F4F5] dark:hover:bg-muted text-[#71717A] dark:text-muted-foreground hover:text-[#27272A] dark:hover:text-foreground transition-colors cursor-pointer flex items-center justify-center shrink-0',
         className
       )}
       {...props}

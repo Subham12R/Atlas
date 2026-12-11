@@ -4,7 +4,10 @@ import * as PopoverPrimitive from '@radix-ui/react-popover'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Csv01Icon, File01Icon, Pdf01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
-import { ApiError, friendlyErrorMessage, transcribeAudio, type DraftKind } from '@/lib/api'
+import { ApiError, friendlyErrorMessage, getConnections, transcribeAudio, type ConnectionsStatus, type DraftKind, type Toolkit } from '@/lib/api'
+import { connectToolkit, toolkitMeta } from '@/lib/connections'
+import ConnectTools, { ToolkitTile } from '@/components/ConnectTools'
+import { AudioLines, BookOpen, Check, ChevronRight, Code2, FileText, Globe, GraduationCap, ImagePlus, ListChecks, MoreHorizontal, Upload, Wrench } from 'lucide-react'
 import { INTENT_OPTIONS, requestForIntent, type ChatIntent } from '@/lib/chat-intent'
 import { attachmentLimitError } from '@/lib/attachment-limits.mjs'
 import { MAX_PDF_BYTES, PdfTextError, extractPdfText, isPdf } from '@/lib/pdf-text'
@@ -52,7 +55,7 @@ const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        'z-50 w-64 rounded-xl bg-[#FAF9F6] dark:bg-[#252523] border border-[#E5E3DF] dark:border-[#2C2C2A] p-2 text-[#2E2E2D] dark:text-[#EAE8E3] shadow-md outline-none animate-in data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2',
+        'z-50 w-64 rounded-xl bg-[#FFFFFF] dark:bg-card border border-[#E4E4E7] dark:border-[#27272A] p-2 text-[#27272A] dark:text-foreground shadow-md outline-none animate-in data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2',
         className
       )}
       {...props}
@@ -165,23 +168,6 @@ const XIcon = (props: React.SVGProps<SVGSVGElement>) => (
     <line x1="6" y1="6" x2="18" y2="18" />
   </svg>
 )
-const ImageIcon = (props: React.SVGProps<SVGSVGElement>) => (
-  <svg
-    width="24"
-    height="24"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    {...props}
-  >
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <circle cx="8.5" cy="8.5" r="1.5" />
-    <path d="M21 15l-5-5L5 21" />
-  </svg>
-)
 const MicIcon = (props: React.SVGProps<SVGSVGElement>) => (
   <svg
     width="24"
@@ -285,13 +271,16 @@ interface PromptBoxProps extends React.TextareaHTMLAttributes<HTMLTextAreaElemen
     selectedTool: string | null,
     attachments: Attachment[],
     mode: ExecutionMode,
-    draftKind: DraftKind
+    draftKind: DraftKind,
+    connectedApps?: string[]
   ) => void
   /** A response is currently being generated -- typing stays enabled, but the
    * send button becomes a Stop button instead of being disabled outright. */
   isBusy?: boolean
   onStop?: () => void
   modelPicker?: React.ReactNode
+  /** Shown beside the model picker, e.g. the context-window ring. */
+  contextMeter?: React.ReactNode
   canSend?: boolean
   toolCallsAvailable?: boolean
   imageGenerationAvailable?: boolean
@@ -301,12 +290,100 @@ interface PromptBoxProps extends React.TextareaHTMLAttributes<HTMLTextAreaElemen
   onDraftKindChange?: (kind: DraftKind) => void
   /** Text to insert at the start of the box; a new `id` inserts again. */
   prefill?: { text: string; id: number }
+  /** Opens Connections settings when clicking an unconnected plugin. */
+  onOpenConnections?: () => void
+}
+
+// Qwen-style "+" menu: the common modes up front, the rest under "More".
+const PRIMARY_INTENTS: { id: ChatIntent; label: string; hint?: string; icon: React.ReactNode }[] = [
+  { id: 'plan', label: 'Agent mode', hint: 'Plans the work, then gets it done', icon: <ListChecks /> },
+  { id: 'createMarkdown', label: 'Create Markdown', hint: 'Attach a .md file', icon: <FileText /> },
+  { id: 'createPdf', label: 'Create PDF', hint: 'Attach a printable file', icon: <FileText /> },
+  { id: 'generateImage', label: 'Create image', icon: <ImagePlus /> },
+  { id: 'searchWeb', label: 'Web search', icon: <Globe /> },
+  { id: 'deepResearch', label: 'Deep research', icon: <GraduationCap /> }
+]
+const MORE_INTENTS: { id: ChatIntent; label: string; hint?: string; icon: React.ReactNode }[] = [
+  { id: 'coding', label: 'Coding', icon: <Code2 /> },
+  { id: 'documentation', label: 'Documentation', icon: <BookOpen /> },
+  { id: 'draftDocument', label: 'Draft document', hint: 'Brief, comparison, memo, README', icon: <FileText /> }
+]
+
+function MenuRow({ icon, label, hint, onClick, active, disabled, title, trailing, inset }: {
+  icon: React.ReactNode
+  label: string
+  hint?: string
+  onClick: () => void
+  active?: boolean
+  disabled?: boolean
+  title?: string
+  trailing?: React.ReactNode
+  inset?: boolean
+}): React.JSX.Element {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} title={title} aria-pressed={active}
+      className={cn('flex h-10 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left text-[13.5px] text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45 dark:text-foreground dark:hover:bg-muted [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-[#52525B] dark:[&>svg]:text-[#A1A1AA]',
+        inset && 'pl-6', active && 'bg-[#F4F4F5] dark:bg-muted')}>
+      {icon}
+      <span className="truncate">{label}</span>
+      {hint && <span className="truncate text-xs text-[#A1A1AA]">{hint}</span>}
+      <span className="ml-auto flex items-center">{active ? <Check className="h-4 w-4" /> : trailing}</span>
+    </button>
+  )
+}
+
+/** Live microphone level as a scrolling bar waveform: newest sample on the right, faded at both ends. */
+function VoiceBars({ analyser }: { analyser: AnalyserNode | null }): React.JSX.Element {
+  const canvasRef = React.useRef<HTMLCanvasElement>(null)
+  React.useEffect(() => {
+    const canvas = canvasRef.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    const BAR = 2, GAP = 3
+    let levels: number[] = []
+    let frame = 0
+    let last = 0
+    const samples = analyser ? new Uint8Array(analyser.fftSize) : null
+    const draw = (time: number): void => {
+      frame = requestAnimationFrame(draw)
+      const dpr = window.devicePixelRatio || 1
+      const width = canvas.clientWidth
+      const height = canvas.clientHeight
+      if (canvas.width !== Math.round(width * dpr)) { canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr) }
+      const count = Math.max(1, Math.floor(width / (BAR + GAP)))
+      if (time - last > 45) {
+        last = time
+        let level = 0.08
+        if (analyser && samples) {
+          analyser.getByteTimeDomainData(samples)
+          let sum = 0
+          for (const v of samples) sum += ((v - 128) / 128) ** 2
+          level = Math.min(1, Math.max(0.08, Math.sqrt(sum / samples.length) * 4.5))
+        }
+        levels = [...levels, level].slice(-count)
+      }
+      while (levels.length < count) levels.unshift(0.06)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, width, height)
+      const color = getComputedStyle(canvas).color
+      levels.forEach((lv, i) => {
+        const edge = Math.min(i, count - 1 - i) / Math.max(1, count * 0.12)
+        ctx.globalAlpha = Math.min(1, 0.15 + edge)
+        ctx.fillStyle = color
+        const h = Math.max(2, lv * height)
+        ctx.fillRect(i * (BAR + GAP), (height - h) / 2, BAR, h)
+      })
+    }
+    frame = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(frame)
+  }, [analyser])
+  return <canvas ref={canvasRef} aria-hidden="true" className="h-7 min-w-0 flex-1 text-[#18181B] dark:text-foreground" />
 }
 
 // --- The Final, Self-Contained PromptBox Component ---
 export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
-  ({ className, onSubmitPrompt, isBusy, onStop, modelPicker, canSend = true, toolCallsAvailable = false,
-    imageGenerationAvailable = true, intent: intentProp, onIntentChange, draftKind: draftKindProp, onDraftKindChange, prefill, ...props }, ref) => {
+  ({ className, onSubmitPrompt, isBusy, onStop, modelPicker, contextMeter, canSend = true, toolCallsAvailable = false,
+    imageGenerationAvailable = true, intent: intentProp, onIntentChange, draftKind: draftKindProp, onDraftKindChange, prefill, onOpenConnections, ...props }, ref) => {
     const internalTextareaRef = React.useRef<HTMLTextAreaElement>(null)
     const fileInputRef = React.useRef<HTMLInputElement>(null)
     const pendingTextFiles = React.useRef<File[]>([])
@@ -327,6 +404,55 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       onDraftKindChange?.(next)
     }
     const [isPopoverOpen, setIsPopoverOpen] = React.useState(false)
+    const [showMore, setShowMore] = React.useState(false)
+    const [connections, setConnections] = React.useState<ConnectionsStatus | null>(null)
+    const [activePlugins, setActivePlugins] = React.useState<Toolkit[]>([])
+
+    React.useEffect(() => {
+      if (typeof window === 'undefined' || typeof window.api?.getBackendConnection !== 'function') return
+      let live = true
+      const load = (): void => {
+        getConnections()
+          .then((s) => { if (live && Array.isArray(s?.toolkits)) setConnections(s) })
+          .catch(() => {})
+      }
+      load()
+      window.addEventListener('connections:updated', load)
+      return () => {
+        live = false
+        window.removeEventListener('connections:updated', load)
+      }
+    }, [])
+
+    const sortedPlugins = React.useMemo(() => {
+      const list = connections?.toolkits ?? []
+      return [...list].sort((a, b) => Number(b.connected) - Number(a.connected))
+    }, [connections])
+
+    const handlePluginClick = async (tk: Toolkit): Promise<void> => {
+      if (tk.connected) {
+        const exists = activePlugins.some((p) => p.slug === tk.slug)
+        setActivePlugins((prev) => exists ? prev.filter((p) => p.slug !== tk.slug) : [...prev, tk])
+        if (!exists && toolCallsAvailable && intent === 'auto') setIntent('safeTools')
+        setIsPopoverOpen(false)
+        return
+      }
+      setIsPopoverOpen(false)
+      if (!connections?.configured) {
+        onOpenConnections?.()
+        return
+      }
+      const ok = await connectToolkit(tk)
+      if (ok) {
+        window.dispatchEvent(new Event('connections:updated'))
+        setActivePlugins((prev) => (prev.some((p) => p.slug === tk.slug) ? prev : [...prev, { ...tk, connected: true }]))
+        if (toolCallsAvailable && intent === 'auto') setIntent('safeTools')
+      }
+    }
+    const discardRecording = React.useRef(false)
+    const voiceSendRef = React.useRef(false)
+    const [analyser, setAnalyser] = React.useState<AnalyserNode | null>(null)
+    const audioCtxRef = React.useRef<AudioContext | null>(null)
     const [expandedImage, setExpandedImage] = React.useState<string | null>(null)
     const [isRecording, setIsRecording] = React.useState(false)
     const [isTranscribing, setIsTranscribing] = React.useState(false)
@@ -370,7 +496,11 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         })
         const mime = blob.type.split(';')[0] || 'audio/webm'
         const { text } = await transcribeAudio(base64, mime)
-        if (text) {
+        if (text && voiceSendRef.current && canSend && onSubmitPrompt) {
+          // Voice mode: what was said is sent straight away.
+          onSubmitPrompt(text.trim(), selectedTool, attachments, mode, draftKind, activePlugins.map(p => p.name))
+          setAttachments([])
+        } else if (text) {
           const base = baseValueRef.current
           const spacer = base && !base.endsWith(' ') ? ' ' : ''
           setValue(base + spacer + text)
@@ -386,7 +516,8 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       }
     }
 
-    const handleMicClick = async (): Promise<void> => {
+    const handleMicClick = async (voiceMode = false): Promise<void> => {
+      voiceSendRef.current = voiceMode
       if (isRecording) {
         mediaRecorderRef.current?.stop()
         return
@@ -403,6 +534,18 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
       baseValueRef.current = value
       audioChunksRef.current = []
+      discardRecording.current = false
+
+      try {
+        const audioCtx = new AudioContext()
+        const node = audioCtx.createAnalyser()
+        node.fftSize = 1024
+        audioCtx.createMediaStreamSource(stream).connect(node)
+        audioCtxRef.current = audioCtx
+        setAnalyser(node)
+      } catch {
+        setAnalyser(null)
+      }
 
       const recorder = new MediaRecorder(stream)
       recorder.ondataavailable = (e) => {
@@ -410,7 +553,11 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       }
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop())
+        void audioCtxRef.current?.close()
+        audioCtxRef.current = null
+        setAnalyser(null)
         setIsRecording(false)
+        if (discardRecording.current) return
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
         if (blob.size > 0) handleTranscription(blob)
       }
@@ -420,12 +567,19 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       recorder.start()
     }
 
+    const stopRecording = (discard: boolean): void => {
+      discardRecording.current = discard
+      mediaRecorderRef.current?.stop()
+    }
+
     React.useLayoutEffect(() => {
       const textarea = internalTextareaRef.current
       if (textarea) {
         textarea.style.height = 'auto'
-        const newHeight = Math.min(textarea.scrollHeight, 200)
-        textarea.style.height = `${newHeight}px`
+        const maxHeight = 200
+        const scrollHeight = textarea.scrollHeight
+        textarea.style.height = `${Math.min(scrollHeight, maxHeight)}px`
+        textarea.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden'
       }
     }, [value])
 
@@ -540,12 +694,14 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         return
       }
       if (onSubmitPrompt) {
-        onSubmitPrompt(value.trim(), selectedTool, attachments, mode, draftKind)
+        if (activePlugins.length) onSubmitPrompt(value.trim(), selectedTool, attachments, mode, draftKind, activePlugins.map(p => p.name))
+        else onSubmitPrompt(value.trim(), selectedTool, attachments, mode, draftKind)
       }
       setValue('')
       setAttachments([])
+      setActivePlugins([])
       setFileError(null)
-      if (intent === 'generateImage') setIntent('auto')
+      if (intent === 'generateImage' || intent === 'createPdf' || intent === 'createMarkdown') setIntent('auto')
       if (internalTextareaRef.current) {
         internalTextareaRef.current.style.height = 'auto'
       }
@@ -561,14 +717,16 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
     const hasValue = value.trim().length > 0 || attachments.length > 0
     const generatingImage = intent === 'generateImage'
+    const creatingPdf = intent === 'createPdf'
 
     return (
       <div
         className={cn(
-          'flex flex-col rounded-[28px] p-2  transition-colors bg-white border-2 border-[#E5E3DF] dark:bg-[#303030] dark:border-2 dark:border-[#4d4d4d] shadow-[inset_0_4px_4px_rgba(0,0,0,0.08)] dark:shadow-[inset_0_0_4px_4px_rgba(20,20,20,0.08)] cursor-text w-full text-left',
+          'flex w-full min-w-0 flex-col rounded-[21px] bg-card p-[3px] text-left shadow-[0_2px_12px_rgba(0,0,0,0.06)] ring-1 ring-border/55 transition-shadow focus-within:ring-ring/45 dark:bg-muted/65',
           className
         )}
       >
+        <div className="min-w-0 rounded-[18px] bg-background px-3 py-3 shadow-sm dark:bg-card">
         <input
           type="file"
           multiple
@@ -652,148 +810,181 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             </select>
           </label>
         )}
-        <textarea
-          ref={internalTextareaRef}
-          rows={1}
-          value={value}
-          onChange={handleInputChange}
-          onKeyDown={handleKeyDown}
-          placeholder={generatingImage ? 'Describe the image to generate...' : 'Message Atlas...'}
-          className="custom-scrollbar w-full  resize-none border-0 bg-transparent p-2 text-foreground dark:text-white placeholder:text-muted-foreground dark:placeholder:text-gray-300 focus:ring-0 focus-visible:outline-none min-h-12 text-sm leading-relaxed"
-          {...props}
-        />
+        {isRecording ? (
+          <div className="flex flex-col gap-1 px-1">
+            <p className="px-2.5 pt-1.5 text-[15px] text-[#A1A1AA]" aria-live="polite">I&apos;m listening</p>
+            <div className="flex h-10 items-center gap-3">
+            <button type="button" onClick={() => stopRecording(true)} aria-label="Cancel voice typing"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#52525B] hover:bg-[#F4F4F5] dark:text-muted-foreground dark:hover:bg-muted">
+              <XIcon className="h-4 w-4" />
+            </button>
+            <VoiceBars analyser={analyser} />
+            <button type="button" onClick={() => stopRecording(false)} aria-label="Finish voice typing"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#18181B] text-white hover:bg-[#27272A] dark:bg-white dark:text-black">
+              <Check className="h-4 w-4" />
+            </button>
+            </div>
+          </div>
+        ) : (
+        <div className="flex flex-col">
+          <textarea
+            ref={internalTextareaRef}
+            rows={1}
+            value={value}
+            onChange={handleInputChange}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              generatingImage
+                ? 'Describe the image to generate...'
+                : creatingPdf
+                  ? 'Describe the PDF to create…'
+                  : intent === 'createMarkdown' ? 'Describe the Markdown file to create…' : 'Message Atlas...'
+            }
+            className="custom-scrollbar w-full min-h-[54px] resize-none overflow-y-hidden border-0 bg-transparent px-2 pt-1 pb-2 text-[15px] leading-6 text-[#18181B] placeholder:text-[#A1A1AA] focus:ring-0 focus-visible:outline-none dark:text-foreground dark:placeholder:text-[#71717A]"
+            {...props}
+          />
 
-        {voiceError && (
-          <p className="px-2 pt-1 text-xs text-red-500 dark:text-red-400">{voiceError}</p>
-        )}
-
-        <div className="mt-0.5 p-1 pt-0">
-          <TooltipProvider delayDuration={100}>
-            <div className="flex items-center gap-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={handlePlusClick}
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-foreground dark:text-white transition-colors hover:bg-accent dark:hover:bg-[#515151] focus-visible:outline-none cursor-pointer"
-                  >
-                    <PlusIcon className="h-5 w-5 text-neutral-500" />
-                    <span className="sr-only">Attach files</span>
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="top" showArrow={true}>
-                  <p>Attach files or images</p>
-                </TooltipContent>
-              </Tooltip>
-
-              <Popover open={isPopoverOpen} onOpenChange={setIsPopoverOpen}>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              <Popover open={isPopoverOpen} onOpenChange={(open) => { setIsPopoverOpen(open); if (!open) setShowMore(false) }}>
                 <PopoverTrigger asChild>
-                  <button type="button" aria-label={`Intent: ${INTENT_OPTIONS.find((option) => option.id === intent)?.label}`}
-                    className="flex h-8 items-center rounded-full border border-border px-3 text-xs text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-                    {INTENT_OPTIONS.find((option) => option.id === intent)?.label}
+                  <button type="button" aria-label="Add files and tools"
+                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/60 text-[#27272A] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:bg-[#F4F4F5] dark:text-foreground dark:hover:bg-muted dark:data-[state=open]:bg-[#27272A]">
+                    <PlusIcon className="h-5 w-5" />
                   </button>
                 </PopoverTrigger>
-                <PopoverContent side="top" align="start" aria-label="Choose chat intent">
-                  <div className="flex flex-col gap-1">
-                    {INTENT_OPTIONS.map((option) => (
-                      <button key={option.id} type="button" aria-pressed={intent === option.id}
-                        disabled={(option.id === 'safeTools' && !toolCallsAvailable) || (option.id === 'generateImage' && !imageGenerationAvailable)}
-                        title={option.id === 'safeTools' && !toolCallsAvailable ? 'Selected model cannot choose tools; use Web search or Research' : option.id === 'generateImage' && !imageGenerationAvailable ? 'Image generation requires OpenAI or Gemini' : undefined}
-                        onClick={() => { setIntent(option.id); setIsPopoverOpen(false); setFileError(null) }}
-                        className="rounded-md px-3 py-2 text-left text-xs text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50">
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
+                <PopoverContent side="bottom" align="start" sideOffset={10} aria-label="Files and tools"
+                  className="!animate-none w-[min(30rem,calc(100vw-2rem))] rounded-2xl border border-black/[0.08] bg-white p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.08)] dark:border-white/[0.09] dark:bg-card">
+                  <p className="px-3 pb-1 pt-1.5 text-[11px] font-medium text-[#A1A1AA]">Add</p>
+                  <MenuRow icon={<Upload />} label="Upload attachment" hint="file, image, PDF"
+                    onClick={() => { setIsPopoverOpen(false); handlePlusClick() }} />
+                  {PRIMARY_INTENTS.map((item) => (
+                    <MenuRow key={item.id} icon={item.icon} label={item.label} hint={item.hint} active={intent === item.id}
+                      disabled={item.id === 'generateImage' && !imageGenerationAvailable}
+                      title={item.id === 'generateImage' && !imageGenerationAvailable ? 'Image generation requires OpenAI or Gemini' : undefined}
+                      onClick={() => { setIntent(intent === item.id ? 'auto' : item.id); setIsPopoverOpen(false); setFileError(null) }} />
+                  ))}
+                  <MenuRow icon={<MoreHorizontal />} label="More" trailing={<ChevronRight className={cn('h-4 w-4 text-[#A1A1AA] transition-transform', showMore && 'rotate-90')} />}
+                    onClick={() => setShowMore((open) => !open)} />
+                  {showMore && MORE_INTENTS.map((item) => (
+                    <MenuRow key={item.id} icon={item.icon} label={item.label} hint={item.hint} active={intent === item.id} inset
+                      onClick={() => { setIntent(intent === item.id ? 'auto' : item.id); setIsPopoverOpen(false); setFileError(null) }} />
+                  ))}
+                  {sortedPlugins.length > 0 && (
+                    <>
+
+                      <div className="flex items-center justify-between px-3 pb-1 pt-1">
+                        <span className="text-[11px] font-medium text-[#A1A1AA]">Plugins</span>
+                        {onOpenConnections && (
+                          <button
+                            type="button"
+                            onClick={() => { setIsPopoverOpen(false); onOpenConnections() }}
+                            className="text-[11px] text-[#71717A] hover:text-[#18181B] dark:text-muted-foreground dark:hover:text-foreground"
+                          >
+                            {connections?.configured ? 'Manage' : 'Set up Composio'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-52 overflow-y-auto" role="group" aria-label="Plugins">
+                        {sortedPlugins.map((tk) => {
+                          const picked = activePlugins.some((p) => p.slug === tk.slug)
+                          return (
+                            <MenuRow
+                              key={tk.slug}
+                              icon={<ToolkitTile toolkit={tk} size={20} />}
+                              label={tk.name}
+                              hint={toolkitMeta(tk.slug).description}
+                              active={picked}
+                              trailing={
+                                !picked && (
+                                  <span className="text-[10.5px] font-medium text-[#A1A1AA]">
+                                    {tk.connected ? 'Ready' : 'Connect'}
+                                  </span>
+                                )
+                              }
+                              onClick={() => void handlePluginClick(tk)}
+                            />
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
+
+                  <label title={toolCallsAvailable ? undefined : 'Selected model cannot choose tools; use Web search or Research'}
+                    className={cn('flex h-10 items-center gap-3 rounded-xl px-3 text-[13.5px] text-[#18181B] dark:text-foreground',
+                      toolCallsAvailable ? 'cursor-pointer hover:bg-[#F4F4F5] dark:hover:bg-muted' : 'opacity-50')}>
+                    <Wrench className="h-4 w-4 text-[#52525B] dark:text-muted-foreground" />
+                    <span className="flex-1">Tools</span>
+                    <input type="checkbox" role="switch" aria-label="Safe tools" disabled={!toolCallsAvailable}
+                      checked={intent === 'safeTools'} onChange={(e) => setIntent(e.target.checked ? 'safeTools' : 'auto')}
+                      className="peer sr-only" />
+                    <span aria-hidden="true" className="relative h-5 w-9 rounded-full bg-[#E4E4E7] transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:bg-[#18181B] peer-checked:after:translate-x-4 dark:bg-accent dark:peer-checked:bg-white dark:peer-checked:after:bg-[#18181B]" />
+                  </label>
                 </PopoverContent>
               </Popover>
 
-              {/* Right-aligned buttons container */}
-              <div className="ml-auto flex items-center gap-2">
-                {modelPicker}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => setIntent(generatingImage ? 'auto' : 'generateImage')}
-                      disabled={!imageGenerationAvailable}
-                      className={cn(
-                        'flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer',
-                        generatingImage
-                          ? 'bg-[#2294ff]/15 text-[#2294ff] dark:text-[#99ceff]'
-                          : 'text-foreground dark:text-white hover:bg-accent dark:hover:bg-[#515151]'
-                      )}
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      <span className="sr-only">Generate image</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top" showArrow={true}>
-                    <p>Generate an image</p>
-                  </TooltipContent>
-                </Tooltip>
-
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={handleMicClick}
-                      disabled={isTranscribing}
-                      className={cn(
-                        'flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer disabled:cursor-wait',
-                        isRecording
-                          ? 'bg-red-500/15 text-red-500 animate-pulse'
-                          : isTranscribing
-                            ? 'text-foreground dark:text-white opacity-50'
-                            : 'text-foreground dark:text-white hover:bg-accent dark:hover:bg-[#515151]'
-                      )}
-                    >
-                      <MicIcon className="h-4 w-4" />
-                      <span className="sr-only">Voice typing</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top" showArrow={true}>
-                    <p>
-                      {isRecording
-                        ? 'Recording... click to stop'
-                        : isTranscribing
-                          ? 'Transcribing...'
-                          : 'Voice typing'}
-                    </p>
-                  </TooltipContent>
-                </Tooltip>
-
-                {isBusy && onStop && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button type="button" onClick={onStop} aria-label="Stop response"
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-                        <XIcon className="h-4 w-4" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top" showArrow={true}>Stop response</TooltipContent>
-                  </Tooltip>
-                )}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={handleSend}
-                      disabled={!hasValue || !canSend}
-                      className="flex h-8 w-8 items-center justify-center rounded-full text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none bg-black text-white hover:bg-black/80 dark:bg-white dark:text-black dark:hover:bg-white/80 disabled:bg-black/20 dark:disabled:bg-[#515151] cursor-pointer"
-                    >
-                      <SendIcon className="h-4 w-4 text-bold" />
-                      <span className="sr-only">{isBusy ? 'Queue message' : 'Send message'}</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top" showArrow={true}>
-                    <p>{isBusy ? 'Queue message' : 'Send'}</p>
-                  </TooltipContent>
-                </Tooltip>
-              </div>
+              {modelPicker}
+              {intent !== 'auto' && (
+                <button type="button" onClick={() => setIntent('auto')} aria-label={`Intent: ${INTENT_OPTIONS.find((option) => option.id === intent)?.label}`}
+                  title="Back to Auto"
+                  className="group flex h-7 shrink-0 items-center gap-1 rounded-full bg-[#2294FF]/10 pl-2.5 pr-2 text-xs font-medium text-[#1D72D8] hover:bg-[#2294FF]/15 dark:text-[#7CC0FF]">
+                  {INTENT_OPTIONS.find((option) => option.id === intent)?.label}
+                  <XIcon className="h-3 w-3 opacity-60 group-hover:opacity-100" />
+                </button>
+              )}
+              {activePlugins.map((tk) => (
+                <button key={tk.slug} type="button"
+                  onClick={() => setActivePlugins((prev) => prev.filter((p) => p.slug !== tk.slug))}
+                  aria-label={`Remove plugin ${tk.name}`}
+                  title={`Using ${tk.name} (click to remove)`}
+                  className="group flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-black/[0.05] pl-1.5 pr-2 text-xs font-medium text-[#27272A] hover:bg-black/[0.08] dark:bg-white/[0.08] dark:text-foreground">
+                  <ToolkitTile toolkit={tk} size={18} />
+                  {tk.name}
+                  <XIcon className="h-3 w-3 opacity-60 group-hover:opacity-100" />
+                </button>
+              ))}
             </div>
-          </TooltipProvider>
+
+            <TooltipProvider delayDuration={150}>
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                {contextMeter}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" onClick={() => void handleMicClick()} disabled={isTranscribing} aria-label="Voice typing"
+                      className={cn('flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#F4F4F5] text-[#27272A] transition-colors hover:bg-[#E4E4E7] disabled:cursor-wait disabled:opacity-50 dark:bg-muted dark:text-foreground dark:hover:bg-accent')}>
+                      <MicIcon className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" showArrow={true}>{isTranscribing ? 'Transcribing…' : 'Voice typing'}</TooltipContent>
+                </Tooltip>
+                {isBusy && onStop && (
+                  <button type="button" onClick={onStop} aria-label="Stop response"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-[#27272A] hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring dark:text-foreground dark:hover:bg-muted">
+                    <span className="h-2.5 w-2.5 rounded-[2px] bg-current" />
+                  </button>
+                )}
+                {hasValue || isBusy ? (
+                  <button type="button" onClick={handleSend} disabled={!hasValue || !canSend}
+                    aria-label={isBusy ? 'Queue message' : 'Send message'} title={isBusy ? 'Queue message' : 'Send'}
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#18181B] text-white transition-colors hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 dark:bg-white dark:text-black dark:hover:bg-white/85">
+                    <SendIcon className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => void handleMicClick(true)} disabled={!canSend || isTranscribing}
+                    aria-label="Voice mode" title="Voice mode: speak, and it sends"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#18181B] text-white transition-colors hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 dark:bg-white dark:text-black dark:hover:bg-white/85">
+                    <AudioLines className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </TooltipProvider>
+          </div>
         </div>
+        )}
+
+        {voiceError && <p className="px-3 pb-1 text-xs text-red-500 dark:text-red-400">{voiceError}</p>}
+        </div>
+        {onOpenConnections && <ConnectTools status={connections} onOpenSettings={onOpenConnections} />}
       </div>
     )
   }

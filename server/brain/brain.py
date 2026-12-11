@@ -8,7 +8,10 @@ import uuid
 
 from .chunking import chunk_text
 from .documents import Documents
-from .retriever import build_context
+from .hybrid import query_terms
+from .retriever import build_context, _document_block
+from .answerability import verify_passages
+from .scoring import grounding
 
 DEBUG = bool(os.getenv("SB_DEBUG", "").strip())
 
@@ -26,6 +29,40 @@ _LEGACY_MARKERS = ("[Web search results]", "[Recent conversation before switchin
 _ATTACHED_FILE = re.compile(r"(?:^|\n\n)File: ([^\n]+)\n```\n")
 # Longer replies are still stored in full; only this much is chunked for recall.
 MAX_RECALL_CHARS = 20_000
+# Turn-local citation IDs ([M1] memory, [D1] document, [S1] web, [A1] file): meaningless once the
+# turn is over, and a recalled "[M1]" would collide with the next turn's own [M1].
+_TURN_CITATION = re.compile(r"\s?\[[MDSA]\d+\]")
+_MEMORY_CITATION = re.compile(r"\[(M\d+)\]")
+
+
+# Assistant filler ("Sure, where did you get stuck?") matches everything and answers nothing.
+MIN_ASSISTANT_TERMS = 3
+
+
+def worth_recalling(role: str, content: str) -> bool:
+    """User turns are always kept (a short "I'm vegan" is a fact); assistant turns need content."""
+    return role != "assistant" or len(query_terms(content, limit=MIN_ASSISTANT_TERMS)) >= MIN_ASSISTANT_TERMS
+
+
+def strip_citations(text: str) -> str:
+    return _TURN_CITATION.sub("", text)
+
+
+def recall_sources(recall: dict | None) -> dict[str, str]:
+    """Citable text by ID for this turn's recalled memory and document passages."""
+    if not isinstance(recall, dict):
+        return {}
+    out = {h["source_id"]: h.get("text", "") for h in recall.get("hits") or [] if h.get("source_id")}
+    out.update({d["source_id"]: d.get("text") or d.get("excerpt", "")
+                for d in recall.get("documents") or [] if d.get("source_id")})
+    return out
+
+
+def memory_citations(text: str, recall: dict | None) -> tuple[list[str], list[str]]:
+    """([M#] the answer cites that were recalled this turn, [M#] it cites that were not)."""
+    issued = {hit.get("source_id") for hit in (recall or {}).get("hits", [])}
+    cited = list(dict.fromkeys(_MEMORY_CITATION.findall(text)))
+    return [c for c in cited if c in issued], [c for c in cited if c not in issued]
 
 
 class Brain:
@@ -71,15 +108,24 @@ class Brain:
                 self.summarizer = None
                 self.auto_summary = False
 
-    def prepare_agent_turn(self, prompt: str):
+    async def prepare_agent_turn(self, prompt: str):
         """Recall once from the real question; planner/tool messages are not user turns."""
         # Query with the user's words: instruction blocks and file bodies would otherwise
         # dominate the embedding (and push the question past the model's token limit).
-        return build_context(self.store, self._model(), self._memory_text(prompt) or prompt,
+        question = self._memory_text(prompt) or prompt
+        candidates = []
+        context, recall = build_context(self.store, self._model(), question,
                              self.thread_id, self.topk, self.budget, self.max_distance,
                              documents=self.documents, doc_k=self.doc_k, doc_budget=self.doc_budget,
                              doc_max_distance=self.doc_max_distance,
-                             entity_distance=self.entity_distance)
+                             entity_distance=self.entity_distance,
+                             followup_context=self.store.last_user_message(self.thread_id), candidate_sink=candidates)
+        if candidates:
+            passages = await verify_passages(question, candidates)
+            block, recall["documents"] = _document_block(passages, self.doc_budget)
+            if block:
+                context = f"{context}\n\n{block}" if context else block
+        return context, recall
 
     def _model(self):
         """The embedding model, or None while it is still loading (recall is keyword-only then)."""
@@ -93,25 +139,37 @@ class Brain:
         await self._persist_turn("user", self._memory_text(prompt))
         # Web answers cite source ids that only exist in their own run; recalling them later
         # confuses the model (old [S1] vs new [S1]) and can resurrect wrong merged people.
-        await self._persist_turn("assistant", final_text, meta=safe_metadata,
+        cited, invalid = memory_citations(final_text, recall)
+        if isinstance(recall, dict):
+            recall["cited"], recall["invalid_citations"] = cited, invalid
+            recall["grounding"] = grounding(final_text, recall_sources(recall))
+            for doc in recall.get("documents") or []:
+                doc.pop("text", None)  # checked; the excerpt is enough for the UI
+        meta = {**(safe_metadata or {}), **({"memory_cited": cited} if cited else {})}
+        await self._persist_turn("assistant", final_text, meta=meta or None,
                                  recallable=not web_sourced)
         if self.auto_summary:
             # Two extra model calls; never hold the finished reply open for them.
-            self._schedule_enrich(self._memory_text(prompt), final_text, facts=not web_sourced)
+            self._schedule_enrich(self._memory_text(prompt), strip_citations(final_text),
+                                  facts=not web_sourced)
 
     async def send(self, prompt: str, images=None):
-        context, recall = self.prepare_agent_turn(prompt)
+        context, recall = await self.prepare_agent_turn(prompt)
         augmented = f"{context}\n\n{prompt}" if context else prompt
         if DEBUG and context:
             print(f"[brain] injected {len(context)} chars of context")
         reply = await self.adapter.send(augmented, images)
+        # A memory ID the model made up points at nothing; drop it before anyone sees it.
+        _, invalid = memory_citations(reply.text, recall)
+        for source_id in invalid:
+            reply.text = reply.text.replace(f"[{source_id}]", "")
         await self.finish_agent_turn(prompt, reply.text, recall, reply.meta)
         reply.meta = {**reply.meta, "memory": recall}
         return reply
 
     async def send_stream(self, prompt: str, images=None):
         t0 = time.monotonic()
-        context, recall = self.prepare_agent_turn(prompt)
+        context, recall = await self.prepare_agent_turn(prompt)
         if DEBUG:
             print(f"[brain] recall took {time.monotonic() - t0:.2f}s"
                   f"{f' ({len(context)} chars)' if context else ''}")
@@ -155,7 +213,8 @@ class Brain:
     def _chunk_and_embed(self, content: str) -> list[tuple]:
         """CPU-bound. Without a loaded model, chunks are stored unembedded; the backfill
         embeds them later, and keyword recall covers them meanwhile."""
-        texts = chunk_text(content[:MAX_RECALL_CHARS], self.chunk_chars, self.chunk_overlap)
+        texts = chunk_text(strip_citations(content)[:MAX_RECALL_CHARS], self.chunk_chars,
+                           self.chunk_overlap)
         model = self._model()
         vectors = model.embed(texts) if texts and model is not None else [None] * len(texts)
         return list(zip(texts, vectors))
@@ -163,7 +222,7 @@ class Brain:
     def _store_turn(self, role: str, content: str, meta: dict | None = None,
                     recallable: bool = True) -> None:
         """Chunk long messages, batch-embed the chunks, and persist them."""
-        chunks = self._chunk_and_embed(content) if recallable else []
+        chunks = self._chunk_and_embed(content) if recallable and worth_recalling(role, content) else []
         self.store.add_message(self.thread_id, role, content, self.provider,
                                meta=meta, chunks=chunks)
 
@@ -172,7 +231,8 @@ class Brain:
         """Like _store_turn, but embeds off the event loop so other chats keep streaming.
         The database write stays on the loop thread, which owns the shared connection."""
         thread_id = self.thread_id
-        chunks = await asyncio.to_thread(self._chunk_and_embed, content) if recallable else []
+        chunks = (await asyncio.to_thread(self._chunk_and_embed, content)
+                  if recallable and worth_recalling(role, strip_citations(content)) else [])
         self.store.add_message(thread_id, role, content, self.provider, meta=meta, chunks=chunks)
 
     def _schedule_enrich(self, user: str, assistant: str, facts: bool) -> None:

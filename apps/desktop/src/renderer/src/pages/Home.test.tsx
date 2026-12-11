@@ -32,7 +32,8 @@ it('keeps one intent across first-turn remount and later sends, but starts a new
   vi.stubGlobal('fetch', fetch)
   render(<Home />)
   await screen.findByRole('button', { name: 'Model: Auto' })
-  fireEvent.click(screen.getByRole('button', { name: 'Intent: Auto' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add files and tools' }))
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
   fireEvent.click(screen.getByRole('button', { name: 'Coding' }))
   fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), { target: { value: 'First' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
@@ -43,8 +44,8 @@ it('keeps one intent across first-turn remount and later sends, but starts a new
   await waitFor(() => expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/messages/stream'))).toHaveLength(2))
   const streams = fetch.mock.calls.filter(([url]) => String(url).endsWith('/messages/stream'))
   expect(streams.map(([, init]) => JSON.parse(String(init?.body)).mode)).toEqual(['coding', 'coding'])
-  fireEvent.click(screen.getAllByRole('button', { name: 'New Chat' })[0])
-  expect(screen.getByRole('button', { name: 'Intent: Auto' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /^New chat/i }))
+  expect(screen.queryByRole('button', { name: /^Intent:/ })).toBeNull()
 })
 
 it('does not dispatch automatic image requests to a text-only provider', async () => {
@@ -308,7 +309,8 @@ it('sends the chosen mode on the actual streamed turn request', async () => {
   render(<Home />)
 
   await screen.findByRole('button', { name: 'Model: Auto' })
-  fireEvent.click(screen.getByRole('button', { name: 'Intent: Auto' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add files and tools' }))
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
   fireEvent.click(screen.getByRole('button', { name: 'Coding' }))
   fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), {
     target: { value: 'Write a parser' }
@@ -477,4 +479,125 @@ it('shows model thinking in an expandable panel, separate from the answer', asyn
   fireEvent.click(trigger)
   expect(await screen.findByText('Let me multiply 17 by 23.')).toBeTruthy()
   expect(screen.getByText('391').textContent).toBe('391')
+})
+
+it.each(['pdf', 'md'])('attaches a %s in chat and opens its preview on demand', async format => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  Element.prototype.scrollIntoView = vi.fn()
+  localStorage.removeItem('atlas.studio.documents')
+  const savePdf = vi.fn(async () => ({ ok: true }))
+  vi.stubGlobal('api', {
+    savePdf,
+    getBackendConnection: async () => ({ url: 'http://127.0.0.1:8000', token: 'fixture-token' }),
+    getChats: async () => [],
+    getProfile: async () => ({ name: '', avatarDataUrl: null }),
+    setChats: async () => {},
+    renderPdf: async () => new Uint8Array([37, 80, 68, 70])
+  })
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/docs/compose')) {
+      expect(JSON.parse(String(init?.body)).format).toBe(format)
+      await pending
+      if (format === 'md') return new Response('data: ' + JSON.stringify({ done: true, title: 'Launch Plan', markdown: '# Launch Plan\n\nShip it.' }) + '\n\n')
+      return new Response(
+        'data: {"delta":"<article><h1>Launch Plan</h1>"}\n\n' +
+        'data: {"done":true,"html":"<article><h1>Launch Plan</h1><p>Ship it.</p></article>","title":"Launch Plan"}\n\n'
+      )
+    }
+    return new Response(JSON.stringify(path === '/settings/providers'
+      ? { local: { configured: true, runtime: 'ollama', model: 'installed:7b' } }
+      : path === '/settings/providers/local/models'
+        ? { runtime: 'ollama', models: ['installed:7b'] }
+        : {}),
+    { headers: { 'Content-Type': 'application/json' } })
+  })
+  vi.stubGlobal('fetch', fetch)
+  render(<Home />)
+  // Standalone Documents page should no longer be in the sidebar.
+  expect(screen.queryByRole('button', { name: /^Documents/ })).toBeNull()
+
+  await screen.findByRole('button', { name: 'Model: Auto' })
+  fireEvent.click(screen.getByRole('button', { name: 'Add files and tools' }))
+  fireEvent.click(screen.getByRole('button', { name: format === 'pdf' ? /Create PDF/ : /Create Markdown/ }))
+  fireEvent.change(screen.getByPlaceholderText(format === 'pdf' ? 'Describe the PDF to create…' : 'Describe the Markdown file to create…'), {
+    target: { value: 'One page launch plan' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+
+  await waitFor(() => expect(document.querySelector('[data-reply]')?.textContent).toContain('I’ll create the'))
+  expect(screen.queryByRole('button', { name: /Launch Plan/ })).toBeNull()
+  release()
+  const file = await screen.findByRole('button', { name: new RegExp('^Launch Plan\\.' + format) })
+  expect(screen.queryByRole('region', { name: 'File panel' })).toBeNull()
+  if (format === 'pdf') {
+    fireEvent.click(screen.getByRole('button', { name: 'Download Launch Plan.pdf' }))
+    await waitFor(() => expect(savePdf).toHaveBeenCalledWith(new Uint8Array([37, 80, 68, 70]), 'Launch Plan'))
+  }
+  fireEvent.click(file)
+  if (format === 'md') expect(screen.getByText(/# Launch Plan/)).toBeTruthy()
+  else expect(screen.getByLabelText('Document title')).toHaveProperty('value', 'Launch Plan')
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/docs/compose'))).toBe(true)
+
+  // Closing the panel hides it, and clicking the chat card reopens it.
+  fireEvent.click(screen.getByRole('button', { name: 'Close document panel' }))
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'File panel' })).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle file panel' }))
+  expect(await screen.findByRole('region', { name: 'File panel' })).toBeTruthy()
+})
+
+it('shows an approval card for requirement-based Auto tools with ask permission and runs after Allow once', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  localStorage.removeItem('atlas.toolPermissions')
+  localStorage.setItem('atlas.autoAllowCloud', 'true')
+  vi.stubGlobal('api', {
+    getBackendConnection: async () => ({ url: 'http://127.0.0.1:8000', token: 'fixture-token' }),
+    getChats: async () => [],
+    getProfile: async () => ({ name: '', avatarDataUrl: null }),
+    setChats: async () => {}
+  })
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/agent/stream')) {
+      return new Response('data: {"type":"assistant.delta","text":"Found 2 emails."}\n\ndata: {"type":"run.completed","status":"completed"}\n\n')
+    }
+    return new Response(JSON.stringify(path === '/settings/providers'
+      ? { anthropic: { configured: true } }
+      : path === '/settings/providers/local/models'
+        ? { runtime: 'ollama', models: [] }
+        : path === '/providers'
+          ? [{ provider: 'anthropic', anonymous: false, models: ['claude-sonnet-5-5'], capabilities: { tool_calls: true, streamed_arguments: true, tool_models: ['claude-sonnet-5-5'] } }]
+          : path === '/routing/turn'
+            ? {
+                state: 'ready',
+                mode: 'research',
+                provider: 'anthropic',
+                model: 'claude-sonnet-5-5',
+                reason: 'needs connected apps',
+                tool: 'safeTools',
+                tool_permission: {
+                  scope: 'apps',
+                  label: 'Read connected apps',
+                  reason: 'Needs read-only access to your connected apps.',
+                  level: 'ask'
+                },
+                reasoning: 'medium'
+              }
+            : { session_id: 'session-1', provider: 'anthropic', thread_id: null }),
+    { headers: { 'Content-Type': 'application/json' } })
+  })
+  vi.stubGlobal('fetch', fetch)
+  render(<Home />)
+  await screen.findByRole('button', { name: 'Model: Auto' })
+  fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), { target: { value: 'Check my gmail' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+
+  expect(await screen.findByTestId('tool-permission-card')).toBeTruthy()
+  expect(screen.getByText('Read connected apps')).toBeTruthy()
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/agent/stream'))).toBe(false)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+  await screen.findByText('Found 2 emails.')
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/agent/stream'))).toBe(true)
 })

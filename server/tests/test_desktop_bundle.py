@@ -35,7 +35,9 @@ class EmbeddedServerBuildTests(unittest.TestCase):
         self.assertEqual(
             command[command.index("--distpath") + 1], str(build_root / "dist")
         )
-        for package in ("fastembed", "sqlite_vec"):
+        for submodule in ("adapters", "brain", "agents", "tools"):
+            self.assertIn(submodule, command)
+        for package in ("fastembed", "sqlite_vec", "onnxruntime", "tokenizers"):
             self.assertIn(package, command[command.index("--collect-all") + 1 :])
 
 

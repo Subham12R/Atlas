@@ -1,29 +1,41 @@
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react'
+import { createPortal } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
-import { Check, ChevronDown, Cloud, Cpu, Loader2, RotateCcw, Search, Sparkles, X } from 'lucide-react'
+import { BrainCircuit, Check, ChevronDown, ChevronRight, Download, FileText, PanelRight, SlidersHorizontal, RotateCcw, Search, Sparkles } from 'lucide-react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  SidebarRightIcon,
   ArrowDown,
   Share01Icon,
   Message01Icon,
-  PinIcon,
-  UserIcon,
   Copy01Icon
 } from '@hugeicons/core-free-icons'
 import { cn } from '@/lib/utils'
+import { documentPage, downloadMarkdown, loadDocuments } from '@/lib/documents'
 import { highlightCode } from '@/lib/highlight'
 import { planSteps, planWithSteps } from '@/lib/plan-steps'
 import { chatToHtml } from '@/lib/exportHtml'
 import { DocumentDraftReview } from '@/components/DocumentDraftReview'
 import { PromptBox, fileIcon, type Attachment } from '@/components/ui/chatgpt-prompt-input'
 import { LoadingState } from '@/components/LoadingState'
-import { Reasoning, ReasoningTrigger, ReasoningContent } from '@/components/ai/reasoning'
+import { GradientAvatar } from '@/components/ui/gradient-avatar'
+import { BrandLogo, RuneIcon, type BrandSlug } from '@/components/ui/rune-icon'
+import { useProfile } from '@/lib/profile'
+import { ReasoningTrace } from '@/components/ai-elements/reasoning'
+import { ToolTrace } from '@/components/ai-elements/tool'
+import { Suggestions } from '@/components/ai-elements/suggestion'
+import * as PopoverPrimitive from '@radix-ui/react-popover'
+import { motion } from 'motion/react'
+import { ActivityToaster } from '@/components/compose/activity-toasts'
+import { CitationPill, SourcesStrip } from '@/components/compose/inline-citations'
+import { AiEffortSlider } from '@/components/compose/effort-slider'
+import { ContextMeter, ContextRing, type ContextKind } from '@/components/compose/context-meter'
+import { contextWindow, estimateTokens } from '@/lib/context-window'
+import { buildEvidence, citedIds, groundingOf, type Evidence } from '@/lib/evidence'
+import { useToasts, toastsFor } from '@/lib/toasts'
+import { spring } from '@/lib/motion'
 import { Task, TaskTrigger, TaskContent, TaskItem } from '@/components/ai/task'
 import { Plan, PlanHeader, PlanTitle, PlanTrigger, PlanContent, PlanFooter } from '@/components/ai/plan'
-import { Sources, SourcesTrigger, SourcesContent } from '@/components/ai/sources'
 import { ContextCard } from '@/components/ai/context-card'
-import { GradientWaveText } from '@/components/gradient-wave-text'
 import {
   friendlyErrorMessage,
   getLocalModels,
@@ -32,14 +44,16 @@ import {
   type DraftArtifact,
   type DraftKind,
   type MemoryRecall,
+  type ModelFallback,
+  type Grounding,
   type ProviderSettingsMap,
-  type ReasoningLevel
+  type ReasoningLevel,
+  type ToolPermission
 } from '@/lib/api'
 import type { ExecutionMode } from '@/lib/modes'
 import { supportsImageGeneration, type ChatIntent, type ComposerPreference } from '@/lib/chat-intent'
 import ThemeSwitch from '@/components/ui/theme-switch'
 import { Switch } from '@/components/ui/switch'
-import { RichButton } from './rich-button'
 
 export interface MessageFileAttachment {
   kind: 'file'
@@ -59,6 +73,7 @@ export type MessageAttachment = MessageFileAttachment | MessageImageAttachment
 export interface TraceStep {
   label: string
   tool?: string
+  callId?: string
   status: 'running' | 'done' | 'failed'
   detail?: string
 }
@@ -69,6 +84,7 @@ export interface SendOptions {
   /** Auto may use connected cloud providers (local models are always tried first). */
   allowCloud: boolean
   /** Provider for image generation when the model is Auto. */
+  connectedApps?: string[]
   imageProvider?: string
 }
 
@@ -82,6 +98,29 @@ export interface MessageRequest extends SendOptions {
 
 export type PlanStatus = 'approved' | 'revising' | 'dismissed'
 
+/** Requirement-based Auto tool-call permission request shown inline before running a tool. */
+export interface ToolApproval {
+  id: string
+  scope: ToolPermission['scope']
+  label: string
+  reason: string
+  tool: string
+  status: 'pending' | 'approved' | 'denied'
+  alwaysAllowed?: boolean
+}
+
+/** A PDF created by Document Studio from a chat turn, persisted on the assistant message. */
+export interface MessageDocument {
+  format?: 'pdf' | 'md'
+  markdown?: string
+  requestId: string
+  docId?: string
+  title: string
+  status: 'writing' | 'ready' | 'error'
+  error?: string
+  versionCount?: number
+}
+
 /** File name the plan-approval flow attaches the approved plan under. */
 export const APPROVED_PLAN_FILE = 'approved-plan.md'
 
@@ -94,6 +133,8 @@ export interface Message {
   /** Concrete model selected within a provider (primarily local servers). */
   model?: string
   memory?: MemoryRecall
+  /** Set when another model answered because the selected one was unavailable. */
+  modelFallback?: ModelFallback
   latencyMs?: number
   /** Marks a just-arrived assistant reply so ChatArea typewriter-reveals it
    * once; historical messages (loaded, not freshly received) render instantly. */
@@ -103,6 +144,10 @@ export interface Message {
   thinking?: string
   /** Uploaded/generated attachments, rendered as blocks above the text. */
   attachments?: MessageAttachment[]
+  /** PDF artifact generated via Document Studio from this turn. */
+  document?: MessageDocument
+  /** Tool permission card requested by Auto routing before running external/app tools. */
+  toolApproval?: ToolApproval
   /** Server-issued web sources, shown only when the final answer cites their IDs. */
   sources?: { title: string; url: string; source_id?: string; snippet?: string; host?: string; fetched?: boolean; published_date?: string; score?: number }[]
   queries?: string[]
@@ -111,6 +156,8 @@ export interface Message {
   routeReason?: string
   runStatus?: 'completed' | 'partial'
   attachmentSources?: { source_id: string; filename: string; section: string }[]
+  /** Agent runs: claim-level check of the answer against its cited sources. */
+  grounding?: Grounding
   draft?: DraftArtifact
   trace?: TraceStep[]
   /** User messages: the exact request, so Retry replays it faithfully. */
@@ -147,6 +194,7 @@ export interface Chat {
 }
 
 interface ChatAreaProps {
+  headerSlot?: HTMLElement | null
   isSidebarCollapsed: boolean
   setIsSidebarCollapsed: (collapsed: boolean) => void
   activeChat: Chat | null
@@ -169,8 +217,20 @@ interface ChatAreaProps {
   /** Regenerates this assistant reply in place. */
   onRetryMessage?: (messageId: string) => void
   onPlanStatus?: (messageId: string, status: PlanStatus) => void
+  /** Handles user permission choice for an Auto tool approval card. */
+  onToolApprovalDecision?: (messageId: string, decision: 'allow_once' | 'always_allow' | 'deny') => void
   /** Returns an opener when a memory recall's thread maps to another chat. */
   openThread?: (threadId: string) => (() => void) | undefined
+  /** Opens Settings (the connect-tools strip needs a Composio key first). */
+  onOpenSettings?: () => void
+  /** Document currently displayed in the right Document Studio sidepanel. */
+  documentPanelOpen?: boolean
+  onToggleDocumentPanel?: () => void
+  activeDocumentId?: string | null
+  /** Opens a generated PDF document in the right sidepanel. */
+  onOpenDocument?: (docId: string) => void
+  /** Converts a draft reply into a PDF inside the Document Studio sidepanel. */
+  onOpenDraftAsPdf?: (filename: string, content: string) => void
 }
 
 type ModelOption = {
@@ -194,9 +254,6 @@ const MODELS: ModelOption[] = [
 const AUTO_MODEL: ModelOption = { id: 'auto', provider: 'auto', name: 'Auto', desc: 'Picks a model per message' }
 
 const REASONING_LEVELS: ReasoningLevel[] = ['off', 'low', 'medium', 'high', 'max']
-const REASONING_LABELS: Record<ReasoningLevel, string> = {
-  off: 'Off', low: 'Low', medium: 'Med', high: 'High', max: 'Max'
-}
 
 function storedReasoning(): ReasoningLevel {
   const value = localStorage.getItem('atlas.reasoning')
@@ -221,9 +278,79 @@ function localModelOption(model: string, runtime: string = 'local'): ModelOption
   }
 }
 
+const PRETTY_MODEL_NAMES: Record<string, string> = {
+  'claude-opus-5-5': 'Claude Opus 5.5',
+  'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+  'claude-haiku-5-5': 'Claude Haiku 5.5',
+  'claude-fable-5-2': 'Claude Fable 5.2',
+  'claude-opus-4-5': 'Claude Opus 4.5',
+  'claude-sonnet-4-5': 'Claude Sonnet 4.5',
+  'claude-haiku-4-5': 'Claude Haiku 4.5',
+  'gemini-3.1-pro-preview': 'Gemini 3.1 Pro',
+  'gemini-3.8-flash': 'Gemini 3.8 Flash',
+  'gemini-3.5-flash': 'Gemini 3.5 Flash',
+  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+  'gemini-3.1-flash-lite': 'Gemini 3.1 Flash-Lite',
+  'gemini-2.5-pro': 'Gemini 2.5 Pro',
+  'gemini-2.5-flash': 'Gemini 2.5 Flash',
+  'gemini-2.5-flash-lite': 'Gemini 2.5 Flash-Lite',
+  'gpt-6.2-astra': 'GPT-6.2 Astra',
+  'gpt-6.2-sol': 'GPT-6.2 Sol',
+  'gpt-5': 'GPT-5',
+  'gpt-5-mini': 'GPT-5 Mini',
+  'gpt-4.1': 'GPT-4.1',
+  'gpt-4.1-mini': 'GPT-4.1 Mini',
+  'gpt-4o': 'GPT-4o',
+  'gpt-4o-mini': 'GPT-4o Mini',
+  'o4-mini': 'o4-mini'
+}
+
+function prettyModelName(slug: string): string {
+  if (PRETTY_MODEL_NAMES[slug]) return PRETTY_MODEL_NAMES[slug]
+  return slug
+    .replace(/^claude-(\w+)-(\d+)-(\d+)$/, (_m, tier, maj, min) => `Claude ${tier[0].toUpperCase()}${tier.slice(1)} ${maj}.${min}`)
+    .replace(/^gpt-/, 'GPT-')
+    .replace(/^gemini-/, 'Gemini ')
+    .replace(/-preview$/, '')
+}
+
+function brandForOption(provider: string, model?: string): BrandSlug | null {
+  if (provider === 'openai') return 'openai'
+  if (provider === 'anthropic') return 'claude'
+  if (provider === 'gemini') return 'gemini'
+  if (provider === 'openrouter') return 'openrouter'
+  if (provider === 'local') {
+    const lower = (model || '').toLowerCase()
+    if (lower.includes('qwen')) return 'qwen'
+    if (lower.includes('llama') || lower.includes('meta')) return 'meta'
+    if (lower.includes('gemma') || lower.includes('google')) return 'google'
+    if (lower.includes('deepseek')) return 'deepseek'
+    if (lower.includes('mistral') || lower.includes('mixtral') || lower.includes('devstral')) return 'mistral-ai'
+    return 'ollama'
+  }
+  return null
+}
+
+function ModelProviderLogo({ provider, model, size = 15 }: {
+  provider: string
+  model?: string
+  size?: number
+}): React.JSX.Element {
+  const brand = brandForOption(provider, model)
+  if (brand) return <BrandLogo slug={brand} size={size} />
+  return <RuneIcon name="glassCloud" size={size} />
+}
+
 /** Collapsible reasoning-trace panel, shown above the reply when a provider
  * supplies one. No adapter populates `thinking` yet -- this stays inert
  * (renders nothing) until reasoning-model streaming is wired up. */
+const FALLBACK_REASONS: Record<string, string> = {
+  unavailable: 'was busy or rate-limited',
+  model_not_found: "isn't available",
+  auth: 'was refused by its provider (check the API key)',
+  empty_reply: 'returned no answer'
+}
+
 function MemoryUsed({
   memory,
   openThread
@@ -233,15 +360,20 @@ function MemoryUsed({
 }): React.JSX.Element | null {
   if (!memory || (!memory.summary && memory.hits.length === 0 && memory.facts.length === 0)) return null
   return (
-    <details className="mt-3 text-xs text-[#6E6D6A] dark:text-[#9E9D9A]">
+    <details className="mt-3 text-xs text-[#71717A] dark:text-muted-foreground">
       <summary className="cursor-pointer select-none font-medium">Memory used ({memory.hits.length} recall{memory.hits.length === 1 ? '' : 's'})</summary>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         {memory.summary && (
           <ContextCard label="Conversation summary">This conversation&apos;s rolling summary.</ContextCard>
         )}
         {memory.hits.map((hit, index) => (
-          <ContextCard key={`${hit.thread_id}-${index}`} label="Past conversation"
-            meta={hit.distance === null ? 'keyword match' : `${Math.round((1 - hit.distance) * 100)}% match`}
+          <ContextCard key={`${hit.thread_id}-${index}`}
+            label={`${hit.source_id ? `${hit.source_id} · ` : ''}${hit.same_thread ? 'This chat' : 'Past conversation'}${
+              hit.source_id && memory.cited?.includes(hit.source_id) ? ' · cited' : ''}`}
+            meta={[hit.created_at?.slice(0, 10),
+              hit.via === 'recent' ? 'recent turn'
+                : hit.distance === null ? 'keyword match' : `${Math.round((1 - hit.distance) * 100)}% match`]
+              .filter(Boolean).join(' · ')}
             onClick={openThread?.(hit.thread_id)}>
             {hit.text}
           </ContextCard>
@@ -252,69 +384,23 @@ function MemoryUsed({
   )
 }
 
-/** Saved per-message trace of planning/tool steps, rendered as chips. A step
- * still marked running after the stream ends was interrupted, so it only
- * spins while the message is actually streaming. */
-function TraceChips({ trace, isStreaming }: { trace?: TraceStep[]; isStreaming: boolean }): React.JSX.Element | null {
-  if (!trace?.length) return null
-  return (
-    <ul aria-label="Run steps" className="mb-2 flex flex-wrap gap-1.5">
-      {trace.map((step, index) => (
-        <li key={index} title={step.detail}
-          className={cn(
-            'flex max-w-64 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]',
-            step.status === 'failed'
-              ? 'border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-300'
-              : 'border-[#E5E3DF] text-[#6E6D6A] dark:border-[#2C2C2A] dark:text-[#9E9D9A]'
-          )}>
-          {step.status === 'failed' ? <X size={11} aria-hidden="true" />
-            : step.status === 'running' && isStreaming ? <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-              : step.status === 'done' ? <Check size={11} aria-hidden="true" /> : null}
-          <span className="truncate">{step.label}</span>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
 function CodeBlockSkeleton({ language }: { language?: string }): React.JSX.Element {
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-[#E5E3DF] bg-[#FDFDFB] dark:border-[#2C2C2A] dark:bg-[#1A1A18]">
-      <div className="flex items-center justify-between px-4 pt-3 text-[10px] font-mono text-[#6E6D6A] dark:text-[#9E9D9A]">
+    <div className="my-4 overflow-hidden rounded-xl border border-[#E4E4E7] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-card">
+      <div className="flex items-center justify-between pl-4 pr-2 pt-1.5 text-[10px] font-mono text-[#71717A] dark:text-muted-foreground">
         <span>{language || 'code'}</span>
         <span className="animate-pulse">Generating code...</span>
       </div>
       <div className="space-y-2 px-4 py-4">
-        <div className="h-2 w-11/12 animate-pulse rounded bg-[#EAE8E3] dark:bg-[#2C2C2A]" />
-        <div className="h-2 w-8/12 animate-pulse rounded bg-[#EAE8E3] dark:bg-[#2C2C2A]" />
-        <div className="h-2 w-10/12 animate-pulse rounded bg-[#EAE8E3] dark:bg-[#2C2C2A]" />
-        <div className="h-2 w-6/12 animate-pulse rounded bg-[#EAE8E3] dark:bg-[#2C2C2A]" />
+        <div className="h-2 w-11/12 animate-pulse rounded bg-[#E4E4E7] dark:bg-muted" />
+        <div className="h-2 w-8/12 animate-pulse rounded bg-[#E4E4E7] dark:bg-muted" />
+        <div className="h-2 w-10/12 animate-pulse rounded bg-[#E4E4E7] dark:bg-muted" />
+        <div className="h-2 w-6/12 animate-pulse rounded bg-[#E4E4E7] dark:bg-muted" />
       </div>
     </div>
   )
 }
 
-/** The model's thinking, streamed separately from the answer. A live reply shows it open
- * while the model thinks and collapses it once the answer starts; saved replies start
- * collapsed and expand on click. */
-function ThinkingBlock({
-  thinking,
-  isThinking = false,
-  isLive = false
-}: {
-  thinking?: string
-  isThinking?: boolean
-  isLive?: boolean
-}): React.JSX.Element | null {
-  if (!thinking) return null
-
-  return (
-    <Reasoning defaultOpen={isLive} isStreaming={isThinking}>
-      <ReasoningTrigger />
-      <ReasoningContent className="max-h-72 overflow-y-auto">{thinking}</ReasoningContent>
-    </Reasoning>
-  )
-}
 
 /** Row of compact blocks for a message's uploaded/generated attachments --
  * rendered above the text content, never inlined into it. Images render as
@@ -334,12 +420,12 @@ function AttachmentBlocks({
             key={i}
             src={att.path}
             alt="attachment"
-            className="h-28 w-28 rounded-xl object-cover border border-[#E5E3DF] dark:border-[#2C2C2A]"
+            className="h-28 w-28 rounded-xl object-cover border border-[#E4E4E7] dark:border-[#27272A]"
           />
         ) : (
           <div
             key={i}
-            className="flex items-center gap-1.5 rounded-lg bg-[#EAE8E3] dark:bg-[#2C2C2A] pl-2 pr-2.5 py-1 text-xs text-[#2E2E2D] dark:text-[#EAE8E3]"
+            className="flex items-center gap-1.5 rounded-lg bg-[#E4E4E7] dark:bg-muted pl-2 pr-2.5 py-1 text-xs text-[#27272A] dark:text-foreground"
           >
             <HugeiconsIcon icon={fileIcon(att.name)} size={14} />
             <span className="max-w-[160px] truncate">{att.name}</span>
@@ -352,7 +438,7 @@ function AttachmentBlocks({
 
 /** Collapsible "what was searched" trace for a Search-web/Research-mode
  * reply -- one Task step per source found, shown above the synthesized
- * answer. Complements SourcePins (the citation footer) rather than
+ * answer. Complements SourcesStrip (the citation footer) rather than
  * duplicating it: this is the process, the pins are the citations. */
 function SearchTrace({
   tool,
@@ -386,7 +472,7 @@ function SearchTrace({
               href={s.url}
               target="_blank"
               rel="noreferrer"
-              className="hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:underline"
+              className="hover:text-[#27272A] dark:hover:text-foreground hover:underline"
             >
               {s.source_id ? `[${s.source_id}] ` : ''}{s.title || s.url}{s.published_date ? ` · ${s.published_date}` : ''}{s.fetched ? ' · read' : ''}
             </a>
@@ -399,34 +485,6 @@ function SearchTrace({
 
 /** Collapsible "Used N sources" list for a Search-web/Research-mode reply's
  * citations, shown below the response text. */
-function SourcePins({ sources }: { sources?: Message['sources'] }): React.JSX.Element | null {
-  if (!sources || sources.length === 0) return null
-
-  return (
-    <Sources>
-      <SourcesTrigger count={sources.length} />
-      <SourcesContent>
-        <div className="space-y-2">
-          {sources.map((source, index) => (
-            <article key={source.source_id || index} className="rounded-lg border border-border p-3">
-              <a href={source.url} target="_blank" rel="noreferrer"
-                className="text-sm font-medium hover:underline">
-                {source.source_id ? `[${source.source_id}] ` : ''}{source.title || source.url}
-              </a>
-              <p className="mt-1 text-[10px] text-muted-foreground">
-                {source.host || source.url}
-                {source.published_date ? ` · ${source.published_date}` : ''}
-                {source.fetched ? ' · page read' : ''}
-              </p>
-              {source.snippet && <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">{source.snippet}</p>}
-            </article>
-          ))}
-        </div>
-      </SourcesContent>
-    </Sources>
-  )
-}
-
 /** Reveals `text` a few characters at a time when `animate` is true (skipped
  * for historical messages), re-parsing the growing substring each tick so
  * markdown blocks assemble progressively instead of popping in whole. */
@@ -468,8 +526,17 @@ function TypewriterText({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animate, text, isStreaming])
 
-  return <>{render(text.slice(0, revealed))}</>
+  return <>{render(animate ? text.slice(0, revealed) : text)}</>
 }
+
+/** One-click prompts on an empty chat (AI Elements "Suggestion"). */
+const SUGGESTIONS = [
+  'Summarise what we discussed last week',
+  'Draft a one-page project proposal',
+  'Explain vector embeddings simply',
+  'Which local model suits my Mac?',
+  'Turn my notes into a checklist'
+]
 
 /* const STARTER_PROMPTS = [
   {
@@ -494,9 +561,169 @@ function TypewriterText({
   }
 ] */
 
+function CopyCode({ source }: { source: string }): React.JSX.Element {
+  const [feedback, setFeedback] = useState<'idle' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    if (feedback === 'idle') return
+    const timeout = window.setTimeout(() => setFeedback('idle'), 1800)
+    return () => window.clearTimeout(timeout)
+  }, [feedback])
+
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(source)
+      setFeedback('copied')
+    } catch {
+      setFeedback('failed')
+    }
+  }
+  const label = feedback === 'copied' ? 'Code copied' : feedback === 'failed' ? 'Copy failed. Try again.' : 'Copy code'
+  return (
+    <button type="button" onClick={() => void copy()} title={label} aria-label={label}
+      className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      <RuneIcon name={feedback === 'copied' ? 'check' : 'copy'} size={15}
+        className={feedback === 'copied' ? 'text-emerald-600 dark:text-emerald-400' : undefined} />
+      <span role="status" className="sr-only">{feedback === 'idle' ? '' : label}</span>
+    </button>
+  )
+}
+
+function DocumentMessageCard({
+  doc,
+  isOpen,
+  onOpen
+}: {
+  doc: MessageDocument
+  isOpen: boolean
+  onOpen?: (docId: string) => void
+}): React.JSX.Element {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  if (doc.status !== 'ready') {
+    return <p role="status" className="py-1 text-xs text-[#71717A]">
+      {doc.status === 'error' ? doc.error || 'Writing failed.' : 'Writing…'}
+    </p>
+  }
+  const extension = doc.format ?? 'pdf'
+  const filename = doc.title.toLowerCase().endsWith('.' + extension) ? doc.title : doc.title + '.' + extension
+  const download = async (): Promise<void> => {
+    setSaving(true)
+    setError('')
+    try {
+      if (extension === 'md') downloadMarkdown(doc.title, doc.markdown ?? '')
+      else {
+        const source = loadDocuments().find(d => d.id === doc.docId)
+        if (!source) throw new Error('The saved document is unavailable.')
+        const bytes = await window.api.renderPdf(documentPage(source.html, source.title))
+        const result = await window.api.savePdf(bytes, source.title.replace(/\.pdf$/i, ''))
+        if (!result.ok && !result.canceled) throw new Error('Could not save the PDF.')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not download the file.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="my-2 max-w-sm">
+      <div className="flex items-center rounded-xl border border-black/10 bg-[#FAFAFA] pr-2 dark:border-white/10 dark:bg-[#202020]">
+        <button type="button" onClick={() => doc.docId && onOpen?.(doc.docId)}
+          aria-pressed={isOpen} title={`Open ${filename}`}
+          className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl px-4 py-3 text-left transition-colors hover:bg-[#F4F4F5] dark:hover:bg-[#292929]">
+          <FileText size={19} className={extension === 'pdf' ? 'text-rose-500' : 'text-blue-500'} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium">{filename}</span>
+            <span className="block text-xs text-[#71717A] dark:text-muted-foreground">{extension === 'pdf' ? 'PDF' : 'Markdown'}</span>
+          </span>
+          <ChevronRight size={15} className="text-[#A1A1AA] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+        </button>
+        <button type="button" disabled={saving} onClick={() => void download()} aria-label={`Download ${filename}`}
+          title="Download file" className="rounded-lg p-2 text-[#71717A] hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10">
+          <Download size={15} />
+        </button>
+      </div>
+      {error && <p role="alert" className="mt-1 text-xs text-red-600">{error}</p>}
+    </div>
+  )
+}
+
+function ToolPermissionCard({
+  approval,
+  onDecision
+}: {
+  approval: ToolApproval
+  onDecision?: (decision: 'allow_once' | 'always_allow' | 'deny') => void
+}): React.JSX.Element {
+  const pending = approval.status === 'pending'
+  const approved = approval.status === 'approved'
+  return (
+    <div
+      data-testid="tool-permission-card"
+      className="my-1.5 w-full max-w-md rounded-2xl border border-black/[0.08] bg-[#FAFAFA] p-3.5 dark:border-white/[0.09] dark:bg-background"
+    >
+      <div className="flex items-start gap-2.5">
+        <RuneIcon name="glassShield" size={18} className="mt-0.5 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className="truncate text-[13px] font-semibold text-[#18181B] dark:text-foreground">
+              {approval.label}
+            </p>
+            <span
+              className={cn(
+                'shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium',
+                approved
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : approval.status === 'denied'
+                    ? 'bg-black/[0.05] text-[#71717A] dark:bg-white/[0.07] dark:text-muted-foreground'
+                    : 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
+              )}
+            >
+              {approved
+                ? approval.alwaysAllowed
+                  ? 'Always allowed'
+                  : 'Allowed'
+                : approval.status === 'denied'
+                  ? 'Skipped'
+                  : 'Permission required'}
+            </span>
+          </div>
+          <p className="mt-0.5 text-xs leading-relaxed text-[#71717A] dark:text-muted-foreground">
+            {approval.reason}
+          </p>
+        </div>
+      </div>
+
+      {pending && (
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5 pt-2.5">
+          <button
+            type="button"
+            onClick={() => onDecision?.('deny')}
+            className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-xs font-medium text-[#52525B] hover:bg-black/[0.04] dark:border-white/[0.1] dark:text-muted-foreground dark:hover:bg-white/[0.06] cursor-pointer"
+          >
+            Skip tool
+          </button>
+          <button
+            type="button"
+            onClick={() => onDecision?.('always_allow')}
+            className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-xs font-medium text-[#18181B] hover:bg-black/[0.04] dark:border-white/[0.12] dark:text-foreground dark:hover:bg-white/[0.06] cursor-pointer"
+          >
+            Always allow
+          </button>
+          <button
+            type="button"
+            onClick={() => onDecision?.('allow_once')}
+            className="rounded-lg bg-[#18181B] px-3 py-1 text-xs font-medium text-white hover:bg-[#27272A] dark:bg-foreground dark:text-card dark:hover:bg-white cursor-pointer"
+          >
+            Allow once
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function ChatArea({
-  isSidebarCollapsed,
-  setIsSidebarCollapsed,
+  headerSlot,
   activeChat,
   composerPreference,
   onComposerChange,
@@ -507,9 +734,18 @@ export default function ChatArea({
   onStopSending,
   onRetryMessage,
   onPlanStatus,
-  openThread
+  onToolApprovalDecision,
+  openThread,
+  onOpenSettings,
+  documentPanelOpen,
+  onToggleDocumentPanel,
+  activeDocumentId,
+  onOpenDocument,
+  onOpenDraftAsPdf
 }: ChatAreaProps): React.JSX.Element {
   const [selectedModel, setSelectedModel] = useState('auto')
+  const profile = useProfile()
+  const [isReasoningOpen, setIsReasoningOpen] = useState(false)
   const [reasoning, setReasoning] = useState<ReasoningLevel>(storedReasoning)
   const [allowCloud, setAllowCloud] = useState(() => localStorage.getItem('atlas.autoAllowCloud') === 'true')
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false)
@@ -518,11 +754,14 @@ export default function ChatArea({
   const [showScrollButton, setShowScrollButton] = useState(false)
   const [providerSettings, setProviderSettings] = useState<ProviderSettingsMap>({})
   const [providerLoadError, setProviderLoadError] = useState('')
+  const [providerModels, setProviderModels] = useState<Record<string, string[]>>({})
   const [toolModels, setToolModels] = useState<Record<string, string[]>>({})
   const [localModels, setLocalModels] = useState<string[]>([])
   const [selection, setSelection] = useState<{ text: string; top: number; left: number } | null>(null)
   const [excludedSteps, setExcludedSteps] = useState<Record<string, number[]>>({})
-  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const [planNotes, setPlanNotes] = useState<Record<string, string>>({})
+  const transcriptRef = useRef<HTMLDivElement>(null)
+  const followLatest = useRef(true)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
 
@@ -541,10 +780,16 @@ export default function ChatArea({
         .then((result) => setLocalModels(result.models))
         .catch(() => setLocalModels([]))
       getProviders()
-        .then((items) => setToolModels(Object.fromEntries(
-          items.map((item) => [item.provider, item.capabilities?.tool_models || []])
-        )))
-        .catch(() => setToolModels({}))
+        .then((items) => {
+          setProviderModels(Object.fromEntries(items.map((item) => [item.provider, item.models || []])))
+          setToolModels(Object.fromEntries(
+            items.map((item) => [item.provider, item.capabilities?.tool_models || []])
+          ))
+        })
+        .catch(() => {
+          setProviderModels({})
+          setToolModels({})
+        })
     }
     refresh()
     window.addEventListener('providers:updated', refresh)
@@ -553,6 +798,18 @@ export default function ChatArea({
 
   const activeModels = MODELS.filter((m) => providerSettings[m.provider]?.configured).flatMap((option) => {
     if (option.provider === 'custom') return { ...option, name: providerSettings.custom?.model || option.name }
+    if (option.provider === 'openai' || option.provider === 'anthropic' || option.provider === 'gemini') {
+      const slugs = providerModels[option.provider] ?? []
+      return slugs.length > 0
+        ? slugs.map((slug) => ({
+            id: `${option.provider}:${slug}`,
+            provider: option.provider,
+            model: slug,
+            name: prettyModelName(slug),
+            desc: `${option.name} · ${slug}`
+          }))
+        : [option]
+    }
     if (option.provider !== 'local') return option
     const runtime = providerSettings.local?.runtime || 'local'
     const chatModels = localModels.filter(
@@ -567,6 +824,7 @@ export default function ChatArea({
     const el = scrollContainerRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    followLatest.current = distanceFromBottom <= 32
     setShowScrollButton(distanceFromBottom > 150)
     setSelection(null)
   }
@@ -625,7 +883,7 @@ export default function ChatArea({
       setSelectedModel('auto')
     } else if (activeChat.provider) {
       setSelectedModel(
-        activeChat.provider === 'local' && activeChat.model ? `local:${activeChat.model}` : activeChat.provider
+        activeChat.model ? `${activeChat.provider}:${activeChat.model}` : activeChat.provider
       )
     }
   }
@@ -633,17 +891,30 @@ export default function ChatArea({
   // A selection that is no longer connected falls back to Auto in selectedModelObj.
   const effectiveModel = selectedModel
 
-  // Scroll to bottom on new messages
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [activeChat?.messages, activeChat?.isSending])
+  // Keep scrolling inside the transcript. scrollIntoView can also move the window shell.
+  useLayoutEffect(() => {
+    const viewport = scrollContainerRef.current
+    const transcript = transcriptRef.current
+    if (!viewport || !transcript) return
+    followLatest.current = true
+    const scrollToLatest = (): void => {
+      if (followLatest.current) viewport.scrollTop = viewport.scrollHeight
+    }
+    scrollToLatest()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(scrollToLatest)
+    observer.observe(transcript)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [activeChat?.id])
 
   const handlePromptSubmit = (
     text: string,
     selectedTool: string | null,
     attachments: Attachment[],
     mode: ExecutionMode,
-    draftKind: DraftKind
+    draftKind: DraftKind,
+    connectedApps?: string[]
   ): void => {
     onSendMessage(
       text,
@@ -656,6 +927,7 @@ export default function ChatArea({
       {
         reasoning,
         allowCloud,
+        ...(connectedApps?.length ? { connectedApps } : {}),
         imageProvider: activeModels.find((m) => supportsImageGeneration(m.provider))?.provider
       }
     )
@@ -683,10 +955,12 @@ export default function ChatArea({
       .filter((step) => !excluded.includes(step.number))
       .map((step) => step.number)
     const content = planWithSteps(message.content, excluded)
+    const extraNote = planNotes[message.id]?.trim()
+    const basePrompt = excluded.length
+      ? `Approved steps ${kept.join(', ')}. Carry out only these, step by step.`
+      : 'Approved. Carry out this plan now, step by step.'
     sendFollowUp(
-      excluded.length
-        ? `Approved steps ${kept.join(', ')}. Carry out only these, step by step.`
-        : 'Approved. Carry out this plan now, step by step.',
+      extraNote ? `${basePrompt}\n\nAdditional note: ${extraNote}` : basePrompt,
       // Tool-capable models execute with tools; others fall back to plain chat.
       toolCallsAvailable ? 'safeTools' : null,
       [{ kind: 'file', id: `plan-${message.id}`, name: APPROVED_PLAN_FILE, content, size: content.length }]
@@ -698,7 +972,8 @@ export default function ChatArea({
     text: string,
     isStreaming = false,
     sources?: Message['sources'],
-    attachmentSources?: Message['attachmentSources']
+    attachmentSources?: Message['attachmentSources'],
+    evidence?: Map<string, Evidence>
   ): React.ReactNode[] => {
     const lines = text.split('\n')
     let inCodeBlock = false
@@ -718,7 +993,7 @@ export default function ChatArea({
         <ol
           key={key}
           className={cn(
-            'my-3 pl-6 space-y-1 text-sm text-[#3E3E3D] dark:text-[#EAE8E3] leading-relaxed',
+            'my-3 pl-6 space-y-1 text-sm text-[#3F3F46] dark:text-foreground leading-relaxed',
             listType === 'bullet' ? 'list-disc' : 'list-decimal'
           )}
         >
@@ -741,15 +1016,15 @@ export default function ChatArea({
       const table = (
         <div
           key={key}
-          className="my-4 overflow-x-auto rounded-xl border border-[#E5E3DF] dark:border-[#2C2C2A]"
+          className="my-4 overflow-x-auto rounded-xl border border-[#E4E4E7] dark:border-[#27272A]"
         >
           <table className="w-full text-sm border-collapse">
             <thead>
-              <tr className="bg-[#F1EFEA]/60 dark:bg-[#2C2C2A]/60">
+              <tr className="bg-[#F4F4F5]/60 dark:bg-muted/60">
                 {header.map((cell, i) => (
                   <th
                     key={i}
-                    className="px-3 py-2 text-left font-semibold text-[#2E2E2D] dark:text-[#EAE8E3] border-b border-[#E5E3DF] dark:border-[#2C2C2A]"
+                    className="px-3 py-2 text-left font-semibold text-[#27272A] dark:text-foreground"
                   >
                     {parseInlineStyles(cell)}
                   </th>
@@ -758,11 +1033,11 @@ export default function ChatArea({
             </thead>
             <tbody>
               {rows.map((row, ri) => (
-                <tr key={ri} className={ri % 2 === 1 ? 'bg-[#F1EFEA]/20 dark:bg-[#2C2C2A]/20' : ''}>
+                <tr key={ri} className={ri % 2 === 1 ? 'bg-[#F4F4F5]/20 dark:bg-muted/20' : ''}>
                   {row.map((cell, ci) => (
                     <td
                       key={ci}
-                      className="px-3 py-2 text-[#3E3E3D] dark:text-[#EAE8E3] border-b border-[#E5E3DF]/50 dark:border-[#2C2C2A]/50"
+                      className="px-3 py-2 text-[#3F3F46] dark:text-foreground"
                     >
                       {parseInlineStyles(cell)}
                     </td>
@@ -782,24 +1057,35 @@ export default function ChatArea({
       // Basic bold (**text**) and code (`code`) parser
       const parts: React.ReactNode[] = []
       let lastIndex = 0
+      // While a reply streams, each new word fades up as it arrives. Keys are character
+      // offsets, so words already on screen keep their node and don't animate again.
+      const pushText = (text: string, offset: number): void => {
+        if (!isStreaming) {
+          parts.push(text)
+          return
+        }
+        for (const word of text.matchAll(/\S+\s*|\s+/g)) {
+          parts.push(<span key={`w-${offset + (word.index ?? 0)}`} className="ai-token-in">{word[0]}</span>)
+        }
+      }
 
       // Match bold, code, or a server-issued source citation.
-      // S = web source, A = attached file, D = indexed-document passage.
-      const regex = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([SAD]\d+(?:,\s*[SAD]\d+)*)\])/g
+      // S = web source, A = attached file, D = indexed-document passage, M = recalled memory.
+      const regex = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([SADM]\d+(?:,\s*[SADM]\d+)*)\])/g
       let match
 
       let index = 0
       while ((match = regex.exec(content)) !== null) {
         // Add text before match
         if (match.index > lastIndex) {
-          parts.push(content.substring(lastIndex, match.index))
+          pushText(content.substring(lastIndex, match.index), lastIndex)
         }
 
         const fullMatch = match[0]
         if (fullMatch.startsWith('**')) {
           // Bold
           parts.push(
-            <strong key={index++} className="font-semibold text-[#1A1A19] dark:text-[#EAE8E3]">
+            <strong key={index++} className="font-semibold text-[#18181B] dark:text-foreground">
               {match[2]}
             </strong>
           )
@@ -807,11 +1093,16 @@ export default function ChatArea({
           parts.push(
             <code
               key={index++}
-              className="px-1.5 py-0.5 bg-[#F1EFEA] dark:bg-[#2A2A28] text-[#1A1A19] dark:text-[#EAE8E3] font-mono text-[11px] rounded-md border border-[#E5E3DF]/50 dark:border-[#2C2C2A]/50"
+              className="px-1.5 py-0.5 bg-[#F4F4F5] dark:bg-muted text-[#18181B] dark:text-foreground font-mono text-[11px] rounded-md border border-[#E4E4E7]/50 dark:border-[#27272A]/50"
             >
               {match[3]}
             </code>
           )
+        } else if (evidence && match[4].split(/,\s*/).some((id) => evidence.has(id))) {
+          const items = match[4].split(/,\s*/).map((id) => evidence.get(id)).filter((item): item is Evidence => !!item)
+          const before = content.slice(0, match.index)
+          const claim = before.slice(Math.max(before.search(/[^.!?]*$/), 0)).trim() || before.slice(-240)
+          parts.push(<CitationPill key={`c-${match.index}`} items={items} claim={claim} onOpenThread={openThread} />)
         } else {
           for (const [position, id] of match[4].split(/,\s*/).entries()) {
             if (position) parts.push(', ')
@@ -826,7 +1117,7 @@ export default function ChatArea({
       }
 
       if (lastIndex < content.length) {
-        parts.push(content.substring(lastIndex))
+        pushText(content.substring(lastIndex), lastIndex)
       }
 
       return parts.length > 0 ? parts : [content]
@@ -854,19 +1145,11 @@ export default function ChatArea({
           renderedNodes.push(
             <div
               key={`code-${index}`}
-              className="my-4 rounded-xl border border-[#E5E3DF] dark:border-[#2C2C2A] overflow-hidden bg-[#FDFDFB] dark:bg-[#1A1A18]"
+              className="my-4 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] overflow-hidden bg-[#FFFFFF] dark:bg-card"
             >
-              <div className="flex items-center justify-between px-4 pt-3 text-[10px] font-mono text-[#6E6D6A] dark:text-[#9E9D9A]">
+              <div className="flex items-center justify-between pl-4 pr-2 pt-1.5 text-[10px] font-mono text-[#71717A] dark:text-muted-foreground">
                 <span className=" tracking-tighter">{language}</span>
-                <RichButton
-                  type="button"
-                  aria-label="Copy code"
-                  title="Copy code"
-                  onClick={() => navigator.clipboard.writeText(source)}
-                  className="hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer"
-                >
-                  Copy code
-                </RichButton>
+                <CopyCode source={source} />
               </div>
               <pre className="px-4 pt-2 pb-4 overflow-x-auto text-[11px] font-mono leading-relaxed">
                 <code
@@ -927,7 +1210,7 @@ export default function ChatArea({
         renderedNodes.push(
           <h1
             key={`h1-${index}`}
-            className="text-lg font-semibold tracking-tight text-[#1A1A19] dark:text-[#EAE8E3] mt-6 mb-2"
+            className="text-lg font-semibold tracking-tight text-[#18181B] dark:text-foreground mt-6 mb-2"
           >
             {parseInlineStyles(headingLine.substring(2))}
           </h1>
@@ -940,7 +1223,7 @@ export default function ChatArea({
         renderedNodes.push(
           <h2
             key={`h2-${index}`}
-            className="text-base font-semibold tracking-tight text-[#1A1A19] dark:text-[#EAE8E3] mt-5 mb-2"
+            className="text-base font-semibold tracking-tight text-[#18181B] dark:text-foreground mt-5 mb-2"
           >
             {parseInlineStyles(headingLine.substring(3))}
           </h2>
@@ -953,7 +1236,7 @@ export default function ChatArea({
         renderedNodes.push(
           <h3
             key={`h3-${index}`}
-            className="text-[15px] font-semibold tracking-tight text-[#1A1A19] dark:text-[#EAE8E3] mt-4 mb-1.5"
+            className="text-[15px] font-semibold tracking-tight text-[#18181B] dark:text-foreground mt-4 mb-1.5"
           >
             {parseInlineStyles(headingLine.substring(4))}
           </h3>
@@ -967,7 +1250,7 @@ export default function ChatArea({
         if (listNode) renderedNodes.push(listNode)
         renderedNodes.push(
           <Tag key={`h${deeperHeading[1].length}-${index}`}
-            className="mt-3 mb-1.5 text-sm font-semibold text-[#1A1A19] dark:text-[#EAE8E3]">
+            className="mt-3 mb-1.5 text-sm font-semibold text-[#18181B] dark:text-foreground">
             {parseInlineStyles(deeperHeading[2])}
           </Tag>
         )
@@ -1008,7 +1291,7 @@ export default function ChatArea({
         renderedNodes.push(
           <p
             key={`p-${index}`}
-            className="text-sm md:text-sm text-[#3E3E3D] dark:text-[#EAE8E3] leading-relaxed my-2"
+            className="text-sm md:text-sm text-[#3F3F46] dark:text-foreground leading-relaxed my-2"
           >
             {parseInlineStyles(line)}
           </p>
@@ -1040,10 +1323,6 @@ export default function ChatArea({
     isStreaming: boolean,
     retry?: { onClick?: () => void; blockedReason?: string }
   ): React.JSX.Element => {
-    const citedSources = message.sources?.filter((source) =>
-      /^https?:\/\//i.test(source.url) && (!source.source_id ||
-        new RegExp(`\\[(?:[SAD]\\d+,\\s*)*${source.source_id}(?:,|\\])`).test(message.content))
-    )
     // Chat answers get document passages through memory recall; agent runs report them as
     // evidence. Either way they are cited [D#] and labelled with file and page.
     const documentEvidence = [
@@ -1054,51 +1333,52 @@ export default function ChatArea({
         section: doc.page ? `page ${doc.page}` : 'indexed document'
       })) ?? [])
     ].filter((item, index, all) => all.findIndex((other) => other.source_id === item.source_id) === index)
-    const citedDocuments = documentEvidence.filter((item) =>
-      new RegExp(`\\[(?:[SAD]\\d+,\\s*)*${item.source_id}(?:,|\\])`).test(message.content))
     const fileEvidence = message.attachmentSources?.filter((item) => item.source_id.startsWith('A'))
+    // Recalled memories are cited [M#]: chat answers carry them in message.memory, agent runs as
+    // attachment events. Either way the chip names the chat and the date it was said.
+    const memoryEvidence = [
+      ...(message.memory?.hits ?? []).filter((hit) => hit.source_id).map((hit) => ({
+        source_id: hit.source_id as string,
+        filename: hit.same_thread ? 'This chat' : 'Earlier chat',
+        section: hit.created_at?.slice(0, 10) || 'memory',
+        thread_id: hit.thread_id
+      })),
+      ...(message.attachmentSources?.filter((item) => item.source_id.startsWith('M'))
+        .map((item) => ({ ...item, thread_id: undefined as string | undefined })) ?? [])
+    ].filter((item, index, all) => all.findIndex((other) => other.source_id === item.source_id) === index)
+    const evidence = buildEvidence(message)
+    const citedEvidence = citedIds(message.content).map((id) => evidence.get(id)).filter((item): item is Evidence => !!item)
     return (
     <>
-      <div data-reply className="selectable-text prose prose-neutral dark:prose-invert max-w-none text-[#2E2E2D] dark:text-[#EAE8E3]">
-        <TypewriterText
-          text={message.content}
-          animate={!!message.isNew}
-          isStreaming={isStreaming}
-          onDone={() => onMessageRevealed(message.id)}
-          render={(text) => parseMarkdownContent(text, isStreaming, message.sources,
-            [...(fileEvidence ?? []), ...documentEvidence])}
+      {message.toolApproval && (
+        <ToolPermissionCard
+          approval={message.toolApproval}
+          onDecision={(decision) => onToolApprovalDecision?.(message.id, decision)}
         />
-      </div>
-      {fileEvidence?.length ? (
-        <div className="my-2 text-xs text-muted-foreground">
-          Attached-file evidence: {fileEvidence.map((item) =>
-            `${item.source_id} ${item.filename} (${item.section})`
-          ).join(' · ')}
+      )}
+      {message.content && (
+        <div data-reply className="selectable-text prose prose-neutral dark:prose-invert max-w-none text-[#27272A] dark:text-foreground">
+          <TypewriterText
+            text={message.content}
+            animate={!!message.isNew}
+            isStreaming={isStreaming}
+            onDone={() => onMessageRevealed(message.id)}
+            render={(text) => parseMarkdownContent(text, isStreaming, message.sources,
+              [...(fileEvidence ?? []), ...documentEvidence, ...memoryEvidence], evidence)}
+          />
         </div>
-      ) : null}
-      {!isStreaming && citedDocuments.length ? (
-        <div aria-label="Cited documents" className="my-2 flex flex-wrap gap-1.5">
-          {citedDocuments.map((item) => (
-            <span key={item.source_id} title={`${item.filename}, ${item.section}`}
-              className="max-w-56 truncate rounded-full border border-[#E5E3DF] px-2 py-0.5 text-[11px] text-[#6E6D6A] dark:border-[#2C2C2A] dark:text-[#9E9D9A]">
-              {item.source_id} · {item.filename}{item.section.startsWith('page') ? ` · p. ${item.section.slice(5)}` : ''}
-            </span>
-          ))}
-        </div>
-      ) : null}
-      {!isStreaming && citedSources?.length ? (
-        <div className="my-2 flex flex-wrap gap-1.5">
-          {citedSources.map((source, index) => (
-            <a key={source.source_id || index} href={source.url} target="_blank" rel="noreferrer"
-              title={source.title}
-              className="max-w-48 truncate rounded-full border border-[#E5E3DF] px-2 py-0.5 text-[11px] text-[#6E6D6A] hover:bg-[#F1EFEA] hover:text-[#2E2E2D] dark:border-[#2C2C2A] dark:text-[#9E9D9A] dark:hover:bg-[#2C2C2A] dark:hover:text-[#EAE8E3]">
-              {source.source_id ? `${source.source_id} \u00b7 ` : ''}{source.host || source.url.replace(/^https?:\/\//i, '').split('/')[0]}
-            </a>
-          ))}
-        </div>
-      ) : null}
-      <SourcePins sources={citedSources} />
-      {message.draft && <DocumentDraftReview draft={message.draft} content={message.content} />}
+      )}
+      {message.document && (
+        <DocumentMessageCard
+          doc={message.document}
+          isOpen={!!activeDocumentId && message.document.docId === activeDocumentId}
+          onOpen={onOpenDocument}
+        />
+      )}
+      {!isStreaming && (
+        <SourcesStrip items={citedEvidence} grounding={groundingOf(message)} onOpenThread={openThread} />
+      )}
+      {message.draft && <DocumentDraftReview draft={message.draft} content={message.content} onOpenAsPdf={onOpenDraftAsPdf} />}
       {message.runStatus === 'partial' && (
         <p className="text-xs text-amber-700 dark:text-amber-300">Partial research: {message.runPhase || 'some evidence was unavailable'}</p>
       )}
@@ -1107,9 +1387,17 @@ export default function ChatArea({
           Retry failed, showing the original reply: {message.retryError}
         </p>
       )}
+      {message.modelFallback && (
+        <p role="status" className="text-xs text-[#71717A] dark:text-muted-foreground"
+          title={`${message.modelFallback.from} → ${message.modelFallback.to}`}>
+          Answered by {message.modelFallback.to.split(':').slice(1).join(':') || message.modelFallback.to}:{' '}
+          {message.modelFallback.from.split(':').slice(1).join(':') || message.modelFallback.from}{' '}
+          {FALLBACK_REASONS[message.modelFallback.reason] ?? 'was unavailable'}.
+        </p>
+      )}
       <MemoryUsed memory={message.memory} openThread={openThread} />
       <div className="mt-1.5 flex items-center justify-between">
-        <span className="text-[10px] text-[#9E9D9A] dark:text-[#6E6D6A]">
+        <span className="text-[10px] text-[#A1A1AA] dark:text-[#71717A]">
           {typeof message.latencyMs === 'number' ? `${(message.latencyMs / 1000).toFixed(1)}s` : ''}
         </span>
         {!isStreaming && (
@@ -1121,9 +1409,9 @@ export default function ChatArea({
                 // aria-disabled (not disabled) so the explanatory tooltip still shows.
                 aria-disabled={!retry.onClick}
                 className={cn(
-                  'p-1 rounded-md text-[#9E9D9A] dark:text-[#6E6D6A] transition-colors',
+                  'p-1 rounded-md text-[#A1A1AA] dark:text-[#71717A] transition-colors',
                   retry.onClick
-                    ? 'hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] cursor-pointer'
+                    ? 'hover:text-[#27272A] dark:hover:text-foreground hover:bg-[#F4F4F5] dark:hover:bg-muted cursor-pointer'
                     : 'cursor-not-allowed opacity-40'
                 )}
                 title={retry.blockedReason || 'Retry'}
@@ -1137,7 +1425,7 @@ export default function ChatArea({
               aria-label="Copy response"
               title="Copy response"
               onClick={() => navigator.clipboard.writeText(message.content)}
-              className="p-1 rounded-md text-[#9E9D9A] dark:text-[#6E6D6A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] transition-colors cursor-pointer"
+              className="p-1 rounded-md text-[#A1A1AA] dark:text-[#71717A] hover:text-[#27272A] dark:hover:text-foreground hover:bg-[#F4F4F5] dark:hover:bg-muted transition-colors cursor-pointer"
             >
               <HugeiconsIcon icon={Copy01Icon} size={13} />
             </button>
@@ -1148,12 +1436,32 @@ export default function ChatArea({
     )
   }
 
+  // What the next turn would send: a rough per-kind token count for the context meter.
+  const contextKinds: ContextKind[] = (() => {
+    const messages = activeChat?.messages ?? []
+    const lastReply = [...messages].reverse().find((m) => m.sender === 'assistant')
+    const memory = lastReply?.memory
+    const images = messages.reduce((n, m) => n + (m.attachments?.filter((a) => a.kind === 'image').length ?? 0), 0)
+    return [
+      { id: 'sys', name: 'System', tokens: messages.length ? 900 : 0 },
+      { id: 'mem', name: 'Memory', tokens: estimateTokens([...(memory?.hits ?? []).map((h) => h.text), ...(memory?.facts ?? [])].join(' ')) },
+      { id: 'files', name: 'Files', tokens: estimateTokens((memory?.documents ?? []).map((d) => d.excerpt).join(' ')) + images * 800 },
+      { id: 'chat', name: 'Chat', tokens: estimateTokens(messages.map((m) => m.content).join(' ')) }
+    ]
+  })()
+  const contextUsed = contextKinds.reduce((sum, kind) => sum + kind.tokens, 0)
+  const allToasts = useToasts((state) => state.toasts)
+  const dismissToast = useToasts((state) => state.dismiss)
+  const chatToasts = toastsFor(allToasts, activeChat?.id)
+
   const selectedModelObj = effectiveModel === 'auto'
     ? AUTO_MODEL
-    : activeModels.find((m) => m.id === effectiveModel) || AUTO_MODEL
+    : activeModels.find((m) => m.id === effectiveModel) ||
+      activeModels.find((m) => m.provider === effectiveModel) ||
+      AUTO_MODEL
   const isAuto = selectedModelObj.id === 'auto'
   const visibleModels = activeModels.filter((model) =>
-    `${model.name} ${model.desc}`.toLowerCase().includes(modelFilter.trim().toLowerCase())
+    `${model.name} ${model.model ?? ''} ${model.desc}`.toLowerCase().includes(modelFilter.trim().toLowerCase())
   )
   const modelPicker = (
     <Popover.Root
@@ -1169,11 +1477,15 @@ export default function ChatArea({
           onClick={() => setIsModelDropdownOpen(true)}
           aria-label={`Model: ${activeModels.length ? selectedModelObj.name : 'Choose model'}`}
           title="Switch model for the next message"
-          className="flex h-8 max-w-44 shrink-0 items-center gap-1.5 rounded-full border border-[#E5E3DF] px-2.5 text-xs font-medium text-[#2E2E2D] hover:bg-[#F1EFEA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:border-[#4d4d4d] dark:text-[#EAE8E3] dark:hover:bg-[#2C2C2A]"
+          className="flex h-8 min-w-0 max-w-48 border border-border/60 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-sm text-[#27272A] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[state=open]:bg-[#F4F4F5] dark:text-foreground dark:hover:bg-muted dark:data-[state=open]:bg-[#27272A]"
         >
-          {activeModels.length > 0 && (isAuto ? <Sparkles size={14} aria-hidden="true" /> : selectedModelObj.provider === 'local' ? <Cpu size={14} aria-hidden="true" /> : <Cloud size={14} aria-hidden="true" />)}
+          {activeModels.length > 0 && (
+            isAuto
+              ? <Sparkles size={13} aria-hidden="true" className="shrink-0 text-[#71717A] dark:text-muted-foreground" />
+              : <ModelProviderLogo provider={selectedModelObj.provider} model={selectedModelObj.model} size={14} />
+          )}
           <span className="truncate">{activeModels.length ? selectedModelObj.name : 'Choose model'}</span>
-          <ChevronDown size={12} aria-hidden="true" />
+          <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-[#71717A]" />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -1181,22 +1493,23 @@ export default function ChatArea({
           side="top"
           align="end"
           sideOffset={8}
+          collisionPadding={12}
           aria-label="Choose model"
-          className="z-50 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-[#E5E3DF] bg-[#FAF9F6] p-2 text-[#2E2E2D] shadow-md outline-none dark:border-[#2C2C2A] dark:bg-[#252523] dark:text-[#EAE8E3] motion-safe:animate-in motion-safe:fade-in"
+          className="no-scrollbar z-50 max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-[#E4E4E7] bg-[#FFFFFF] p-2 shadow-[0_12px_40px_rgba(0,0,0,0.08)] text-[#27272A] shadow-md outline-none dark:border-[#27272A] dark:bg-card dark:text-foreground motion-safe:animate-in motion-safe:fade-in"
         >
-          <p className="px-2 pb-2 text-xs font-medium text-[#6E6D6A] dark:text-[#9E9D9A]">Model</p>
+          <p className="px-2 pb-2 text-xs font-medium text-[#71717A] dark:text-muted-foreground">Model</p>
           <button
             type="button"
             aria-label="Auto"
             aria-pressed={isAuto}
             disabled={activeModels.length === 0}
             onClick={() => setSelectedModel('auto')}
-            className="mb-1 flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[#F1EFEA] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:hover:bg-[#2C2C2A]"
+            className="mb-1 flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:hover:bg-muted"
           >
             <Sparkles size={16} aria-hidden="true" />
             <span className="min-w-0 flex-1">
               <span className="block">Auto</span>
-              <span className="block text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]">
+              <span className="block text-[11px] text-[#71717A] dark:text-muted-foreground">
                 {allowCloud ? 'Local first, then connected cloud models' : 'Local models only'}
               </span>
             </span>
@@ -1215,8 +1528,8 @@ export default function ChatArea({
               />
             </label>
           )}
-          <div className="flex items-center gap-2 rounded-lg border border-[#E5E3DF] px-2 dark:border-[#4d4d4d]">
-            <Search size={15} className="shrink-0 text-[#6E6D6A]" aria-hidden="true" />
+          <div className="flex items-center gap-2 rounded-lg border border-[#E4E4E7] px-2 dark:border-[#4d4d4d]">
+            <Search size={15} className="shrink-0 text-[#71717A]" aria-hidden="true" />
             <input
               type="search"
               aria-label="Filter models"
@@ -1232,52 +1545,55 @@ export default function ChatArea({
                 key={model.id}
                 type="button"
                 aria-label={model.name}
-                aria-pressed={selectedModel === model.id}
+                aria-pressed={selectedModelObj.id === model.id}
                 onClick={() => {
                   setSelectedModel(model.id)
                   setIsModelDropdownOpen(false)
                   setModelFilter('')
                 }}
-                className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[#F1EFEA] focus-visible:outline-2 focus-visible:outline-ring dark:hover:bg-[#2C2C2A]"
+                className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left text-sm hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring dark:hover:bg-muted"
               >
-                {model.provider === 'local' ? <Cpu size={16} aria-hidden="true" /> : <Cloud size={16} aria-hidden="true" />}
-                <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                {selectedModel === model.id && <Check size={14} aria-hidden="true" />}
+                <ModelProviderLogo provider={model.provider} model={model.model} size={16} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{model.name}</span>
+                  {model.model && model.model !== model.name && (
+                    <span className="block truncate font-mono text-[10.5px] text-[#A1A1AA]">{model.model}</span>
+                  )}
+                </span>
+                {selectedModelObj.id === model.id && <Check size={14} aria-hidden="true" />}
               </button>
             )) : (
-              <p className="p-2 text-xs text-[#6E6D6A] dark:text-[#9E9D9A]">
+              <p className="p-2 text-xs text-[#71717A] dark:text-muted-foreground">
                 {activeModels.length === 0 ? 'No providers connected — add one in Profile > Advanced.' : 'No matching models.'}
               </p>
             )}
           </div>
-          <div className="mt-2 border-t border-[#E5E3DF] px-2 pt-2 dark:border-[#4d4d4d]">
-            <label htmlFor="reasoning-level" className="flex justify-between text-xs font-medium">
-              <span>{isAuto ? 'Reasoning limit' : 'Reasoning'}</span>
-              <span className="text-[#6E6D6A] dark:text-[#9E9D9A]">{REASONING_LABELS[reasoning]}</span>
-            </label>
-            <input
-              id="reasoning-level"
-              type="range"
-              min={0}
-              max={REASONING_LEVELS.length - 1}
-              step={1}
-              value={REASONING_LEVELS.indexOf(reasoning)}
-              aria-valuetext={REASONING_LABELS[reasoning]}
-              onChange={(event) => {
-                const level = REASONING_LEVELS[Number(event.target.value)]
-                setReasoning(level)
-                localStorage.setItem('atlas.reasoning', level)
-              }}
-              className="mt-1 w-full accent-[#2E2E2D] dark:accent-[#EAE8E3]"
-            />
-            <div aria-hidden="true" className="flex justify-between text-[10px] text-[#6E6D6A] dark:text-[#9E9D9A]">
-              {REASONING_LEVELS.map((level) => <span key={level}>{REASONING_LABELS[level]}</span>)}
-            </div>
-            {isAuto && (
-              <p className="mt-1 text-[10px] text-[#6E6D6A] dark:text-[#9E9D9A]">
-                Auto picks less for simple messages and never goes above this.
-              </p>
-            )}
+          <div className="mt-1 pt-1">
+            <Popover.Root open={isReasoningOpen} onOpenChange={setIsReasoningOpen}>
+              <Popover.Trigger asChild>
+                <button type="button" aria-label="Reasoning"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:bg-[#F4F4F5] dark:hover:bg-muted dark:data-[state=open]:bg-[#27272A]">
+                  <BrainCircuit size={16} aria-hidden="true" />
+                  <span className="flex-1">{isAuto ? 'Reasoning limit' : 'Reasoning'}</span>
+                  <span className="text-xs capitalize text-[#71717A] dark:text-muted-foreground">{reasoning}</span>
+                  <ChevronRight size={14} aria-hidden="true" className="text-[#A1A1AA]" />
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content side="right" align="end" sideOffset={10} collisionPadding={12} aria-label="Reasoning effort"
+                  className="z-50 w-80 rounded-2xl border border-[#E4E4E7] bg-white p-2 shadow-[0_12px_40px_rgba(0,0,0,0.08)] outline-none dark:border-[#27272A] dark:bg-card motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-left-1">
+                  <AiEffortSlider
+                    value={reasoning}
+                    title={isAuto ? 'Reasoning limit' : 'Reasoning effort'}
+                    note={isAuto ? 'Auto picks less for simple messages and never goes above this.' : undefined}
+                    onChange={(level) => {
+                      setReasoning(level)
+                      localStorage.setItem('atlas.reasoning', level)
+                    }}
+                  />
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
           </div>
         </Popover.Content>
       </Popover.Portal>
@@ -1296,98 +1612,103 @@ export default function ChatArea({
     ? activeModels.some((m) => supportsImageGeneration(m.provider))
     : supportsImageGeneration(selectedModelObj.provider)
 
-  return (
-    <main className="flex-1 h-full flex flex-col bg-[#FAF9F6] dark:bg-[#171717] relative overflow-hidden">
-      {/* Header */}
-      <header className="relative h-14 px-4  flex items-center justify-between shrink-0 bg-[#FAF9F6] dark:bg-[#171717] z-10">
-        <div className="flex items-center gap-3">
-          {isSidebarCollapsed && (
-            <button
-              onClick={() => setIsSidebarCollapsed(false)}
-              className="p-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer"
-              title="Expand Sidebar"
-            >
-              <HugeiconsIcon icon={SidebarRightIcon} size={16} />
-            </button>
-          )}
+  // The context-window ring lives in the composer, next to the model it describes.
+  const contextMeterNode = activeChat && activeChat.messages.length > 0 ? (
+            <PopoverPrimitive.Root>
+              <PopoverPrimitive.Trigger asChild>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  transition={spring.snappy}
+                  aria-label="Context window usage"
+                  title="Context window"
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[11px] tabular-nums text-[#71717A] transition-colors hover:bg-[#F4F4F5] hover:text-[#27272A] dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground"
+                >
+                  <ContextRing used={contextUsed} window={contextWindow(selectedModelObj.provider, selectedModelObj.model || activeChat?.model)} />
+                </motion.button>
+              </PopoverPrimitive.Trigger>
+              <PopoverPrimitive.Portal>
+                <PopoverPrimitive.Content side="top" align="end" sideOffset={8} className="z-50 outline-none">
+                  <motion.div initial={{ opacity: 0, y: 6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring.snappy}>
+                    <ContextMeter
+                      kinds={contextKinds}
+                      window={contextWindow(selectedModelObj.provider, selectedModelObj.model || activeChat?.model)}
+                      modelLabel={isAuto ? 'Auto' : selectedModelObj.name}
+                      action={{ label: 'New chat', onClick: onNewChat }}
+                    />
+                  </motion.div>
+                </PopoverPrimitive.Content>
+              </PopoverPrimitive.Portal>
+            </PopoverPrimitive.Root>
+  ) : null
 
-        </div>
-
-        {/* Centered Conversation Title */}
-        <div className="absolute left-1/2 -translate-x-1/2 pointer-events-none select-none">
-          {activeChat ? (
-            <span className="font-semibold text-sm tracking-tight text-[#2E2E2D] dark:text-[#EAE8E3] truncate max-w-[200px] md:max-w-[400px]">
-              {activeChat.title}
-            </span>
-          ) : (
-            <span className="font-semibold text-sm tracking-tight text-[#2E2E2D] dark:text-[#EAE8E3]">
-              New Session
-            </span>
-          )}
-        </div>
-
-        {/* Topbar Actions on the Right Corner */}
-        <div className="flex items-center gap-2">
-          <ThemeSwitch />
-          {activeChat && (
-            <>
-              <button
-                onClick={() => handleExportPdf(activeChat)}
-                disabled={isExportingPdf || activeChat.messages.length === 0}
-                className="p-1.5 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer flex items-center justify-center shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Export as PDF"
-              >
-                <HugeiconsIcon icon={Share01Icon} size={16} />
-              </button>
-              <button
-                onClick={() => onTogglePin(activeChat.id)}
-                className={cn(
-                  'p-1.5 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] transition-colors cursor-pointer flex items-center justify-center shrink-0',
-                  activeChat.isPinned
-                    ? 'text-[#2E2E2D] dark:text-[#EAE8E3] bg-[#EAE8E3] dark:bg-[#2C2C2A]'
-                    : 'text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3]'
-                )}
-                title={activeChat.isPinned ? 'Unpin Chat' : 'Pin Chat'}
-              >
-                <HugeiconsIcon
-                  icon={PinIcon}
-                  size={16}
-                  className={activeChat.isPinned ? 'fill-[#2E2E2D] dark:fill-[#EAE8E3]' : ''}
-                />
-              </button>
-            </>
-          )}
-          <button
-            onClick={onNewChat}
-            className="p-1.5 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer flex items-center justify-center shrink-0"
-            title="New Chat"
-          >
-            <HugeiconsIcon icon={Message01Icon} size={16} />
+  const header = (
+    <header className="window-header flex h-11 min-w-0 w-full shrink-0 items-center gap-2">
+      <Popover.Root>
+        <Popover.Trigger asChild>
+          <button className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-sm font-medium hover:bg-black/5 dark:hover:bg-white/5">
+            <span className="truncate">{activeChat?.title || 'New Session'}</span><ChevronDown size={13} className="shrink-0 opacity-60" />
           </button>
-        </div>
-      </header>
+        </Popover.Trigger>
+        <Popover.Portal><Popover.Content align="start" sideOffset={5} className="window-menu">
+          <Popover.Close asChild><button onClick={onNewChat}>New Chat</button></Popover.Close>
+          {activeChat && <Popover.Close asChild><button onClick={() => onTogglePin(activeChat.id)}>{activeChat.isPinned ? 'Unpin Chat' : 'Pin Chat'}</button></Popover.Close>}
+        </Popover.Content></Popover.Portal>
+      </Popover.Root>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <button className="window-tool" title="Export as PDF" aria-label="Export as PDF"
+          disabled={!activeChat?.messages.length || isExportingPdf} onClick={() => activeChat && void handleExportPdf(activeChat)}>
+          <HugeiconsIcon icon={Share01Icon} size={16} />
+        </button>
+        <Popover.Root>
+          <Popover.Trigger asChild><button className="window-tool" title="Appearance" aria-label="Appearance"><SlidersHorizontal size={16} /></button></Popover.Trigger>
+          <Popover.Portal><Popover.Content align="end" sideOffset={8} collisionPadding={12}
+            className="z-50 flex w-44 items-center justify-between gap-4 rounded-xl bg-popover px-4 py-3 text-sm text-popover-foreground shadow-lg">
+            <span className="font-medium">Theme</span>
+            <ThemeSwitch className="size-8 bg-secondary hover:bg-accent dark:hover:bg-accent" />
+          </Popover.Content></Popover.Portal>
+        </Popover.Root>
+        <button type="button" className="window-tool" onClick={onToggleDocumentPanel} aria-label="Toggle file panel"
+          title="Toggle file panel" aria-expanded={!!documentPanelOpen}><PanelRight size={16} /></button>
+      </div>
+    </header>
+  )
+
+  return (
+    <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-white dark:bg-background">
+      {headerSlot ? createPortal(header, headerSlot) : header}
       {providerLoadError && (
         <p role="alert" className="px-4 py-2 text-xs text-red-600">
           {providerLoadError}
         </p>
       )}
 
+      {/* Activity toasts for this chat, top-right under the header */}
+      <div className="pointer-events-none absolute right-4 top-2 z-30 [&>*]:pointer-events-auto">
+        <ActivityToaster
+          placement="top"
+          width={340}
+          toasts={chatToasts}
+          onDismiss={(id) => dismissToast(id)}
+        />
+      </div>
+
       {/* Main Messaging Area */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto no-scrollbar py-6 md:py-4 px-4 md:px-8"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain no-scrollbar py-6 md:py-4 px-4 md:px-8"
       >
-        <div className="max-w-3xl mx-auto h-full flex flex-col">
+        <div ref={transcriptRef} className="mx-auto flex min-h-full max-w-3xl flex-col">
           {!activeChat || activeChat.messages.length === 0 ? (
             /* Empty State: Premium Minimal Welcome Screen */
             <div className="flex-1 flex flex-col justify-center items-center text-center w-full space-y-4 select-none">
               <div className="max-w-xl space-y-4">
                 {/* Clean large icon logo */}
 
-                <GradientWaveText ariaLabel="intro text" className="text-2xl font-semibold tracking-tight text-[#5e5e5e] dark:text-[#EAE8E3] mb-2 min-h-[1em]">
-                  Hey welcome back, what&apos;s in your mind today?
-                </GradientWaveText>
+                <h1 className="mb-6 text-[28px] font-normal tracking-tight text-[#18181B] dark:text-foreground">
+                  {profile.name ? `How can I help, ${profile.name.split(' ')[0]}?` : 'How can I help you?'}
+                </h1>
               </div>
 
               {/* Render centered PromptBox when chat has no messages */}
@@ -1395,6 +1716,7 @@ export default function ChatArea({
                 <PromptBox
                   onSubmitPrompt={handlePromptSubmit}
                   modelPicker={modelPicker}
+                  contextMeter={contextMeterNode}
                   canSend={activeModels.length > 0}
                   toolCallsAvailable={toolCallsAvailable}
                   imageGenerationAvailable={imageGenerationAvailable}
@@ -1402,7 +1724,9 @@ export default function ChatArea({
                   draftKind={composerPreference?.draftKind}
                   onIntentChange={(intent: ChatIntent) => onComposerChange?.({ intent })}
                   onDraftKindChange={(draftKind) => onComposerChange?.({ draftKind })}
+                  onOpenConnections={() => onOpenSettings?.()}
                 />
+                <Suggestions items={SUGGESTIONS} onPick={(prompt) => sendFollowUp(prompt)} />
               </div>
 
               {/* Grid of Starters
@@ -1419,12 +1743,12 @@ export default function ChatArea({
                         onSendMessage(starter.prompt, false)
                       }
                     }}
-                    className="p-3.5 rounded-xl border border-[#E5E3DF] hover:border-[#D1CFCB] bg-[#FAF9F6] hover:bg-[#F1EFEA]/40 transition-all cursor-pointer flex flex-col text-left group"
+                    className="p-3.5 rounded-xl border border-[#E4E4E7] hover:border-[#D1CFCB] bg-[#FFFFFF] hover:bg-[#F4F4F5]/40 transition-all cursor-pointer flex flex-col text-left group"
                   >
-                    <span className="text-sm font-semibold text-[#2E2E2D] group-hover:underline">
+                    <span className="text-sm font-semibold text-[#27272A] group-hover:underline">
                       {starter.title}
                     </span>
-                    <span className="text-[10px] text-[#6E6D6A] mt-1.5 line-clamp-2 leading-relaxed">
+                    <span className="text-[10px] text-[#71717A] mt-1.5 line-clamp-2 leading-relaxed">
                       {starter.prompt}
                     </span>
                   </button>
@@ -1472,19 +1796,21 @@ export default function ChatArea({
                       // otherwise render as its own near-empty bubble alongside the
                       // "Thinking..." indicator below -- skip it until real content
                       // (or an error) lands, since the indicator already covers this state.
-                      if (isStreamingMessage && message.content === '' && !message.thinking) return null
+                      if (isStreamingMessage && message.content === '' && !message.thinking && !message.document && !message.toolApproval) return null
 
                       return (
                         <div
                           key={message.id}
                           className={cn(
                             'flex gap-3.5 md:gap-5 pb-4',
-                            message.sender === 'user' ? 'justify-end' : 'justify-start'
+                            message.sender === 'user' ? 'justify-end' : 'justify-start',
+                            // Only turns of the live exchange animate, not history on chat switch.
+                            messageIndex >= activeChat.messages.length - 2 && (activeChat.isSending || message.isNew) && 'message-in'
                           )}
                         >
                           {message.sender === 'assistant' && (
                             <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 select-none">
-                              <HugeiconsIcon icon={Message01Icon} size={16} className="text-[#6E6D6A] dark:text-[#9E9D9A]" />
+                              <HugeiconsIcon icon={Message01Icon} size={16} className="text-[#71717A] dark:text-muted-foreground" />
                             </div>
                           )}
 
@@ -1492,7 +1818,7 @@ export default function ChatArea({
                             className={cn(
                               'max-w-[85%] md:max-w-[75%]',
                               message.sender === 'user'
-                                ? 'bg-[#F1EFEA] dark:bg-[#2C2C2A] border border-[#E5E3DF]/50 dark:border-[#2C2C2A] px-4 py-2 rounded-2xl text-[#2E2E2D] dark:text-[#EAE8E3]'
+                                ? 'bg-[#F4F4F5] dark:bg-muted border border-[#E4E4E7]/50 dark:border-[#27272A] px-4 py-2 rounded-2xl text-[#27272A] dark:text-foreground'
                                 : 'flex-1'
                             )}
                           >
@@ -1501,23 +1827,47 @@ export default function ChatArea({
                                 <AttachmentBlocks attachments={message.attachments} />
                                 {message.content && (
                                   <p className="selectable-text text-sm md:text-sm leading-relaxed whitespace-pre-wrap">
-                                    {message.content}
+                                    {message.content.replace(/^\[Use connected apps: [^\]\n]+\]\r?\n/, '')}
                                   </p>
                                 )}
                               </>
                             ) : message.tool === 'thinkLonger' ? (
                               <>
                                 <AttachmentBlocks attachments={message.attachments} />
-                                <TraceChips trace={message.trace} isStreaming={isStreamingMessage} />
-                                <ThinkingBlock thinking={message.thinking} isLive={isStreamingMessage}
-                                  isThinking={isStreamingMessage && !message.content} />
+                                <ToolTrace steps={message.trace} streaming={isStreamingMessage} />
+                                <ReasoningTrace text={message.thinking} running={isStreamingMessage && !message.content} />
                                 <Plan key={message.planStatus === 'dismissed' ? 'closed' : 'open'}
                                   defaultOpen={message.planStatus !== 'dismissed'} isStreaming={isStreamingMessage}>
-                                  <PlanHeader>
-                                    <PlanTitle>{message.planStatus ? `Plan \u00b7 ${message.planStatus}` : 'Plan mode'}</PlanTitle>
+                                  <PlanHeader className="items-center gap-2 pb-3">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <RuneIcon name="glassClipboard" size={16} />
+                                      <PlanTitle>{message.planStatus ? `Plan \u00b7 ${message.planStatus}` : 'Plan mode'}</PlanTitle>
+                                      <span
+                                        className={cn(
+                                          'rounded-full px-2 py-0.5 text-[10.5px] font-medium',
+                                          message.planStatus === 'approved'
+                                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                            : message.planStatus === 'dismissed'
+                                              ? 'bg-black/[0.05] text-[#71717A] dark:bg-white/[0.07] dark:text-muted-foreground'
+                                              : message.planStatus === 'revising'
+                                                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                                : 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                        )}
+                                      >
+                                        {message.planStatus === 'approved'
+                                          ? 'Approved'
+                                          : message.planStatus === 'dismissed'
+                                            ? 'Dismissed'
+                                            : message.planStatus === 'revising'
+                                              ? 'Revising'
+                                              : isStreamingMessage
+                                                ? 'Drafting'
+                                                : 'Awaiting approval'}
+                                      </span>
+                                    </div>
                                     <PlanTrigger />
                                   </PlanHeader>
-                                  <PlanContent>
+                                  <PlanContent className="pt-3">
                                     {renderReplyBody(message, isStreamingMessage, retry)}
                                   </PlanContent>
                                   {isSettledLast && !message.planStatus && message.content &&
@@ -1525,10 +1875,10 @@ export default function ChatArea({
                                     <PlanFooter className="flex-col items-stretch gap-3">
                                       {steps.length > 1 && (
                                         <fieldset className="space-y-1">
-                                          <legend className="mb-1 text-xs font-medium">Steps to run</legend>
+                                          <legend className="mb-1.5 text-[11px] font-medium text-[#71717A] dark:text-muted-foreground">Steps to run</legend>
                                           {steps.map((step) => (
-                                            <label key={step.number} className="flex items-start gap-2 text-xs">
-                                              <input type="checkbox" className="mt-0.5"
+                                            <label key={step.number} className="flex cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-1.5 text-xs transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
+                                              <input type="checkbox" className="mt-0.5 accent-[#18181B] dark:accent-[#FAFAFA]"
                                                 checked={!excluded.includes(step.number)}
                                                 onChange={(event) => setExcludedSteps((prev) => ({
                                                   ...prev,
@@ -1536,41 +1886,54 @@ export default function ChatArea({
                                                     ? excluded.filter((n) => n !== step.number)
                                                     : [...excluded, step.number]
                                                 }))} />
-                                              <span className="line-clamp-2">{step.number}. {step.text}</span>
+                                              <span className={cn('line-clamp-2 leading-relaxed', excluded.includes(step.number) && 'text-[#A1A1AA] line-through')}>{step.number}. {step.text}</span>
                                             </label>
                                           ))}
                                         </fieldset>
                                       )}
-                                      <div className="flex flex-wrap gap-2">
-                                        <button
-                                          type="button"
-                                          disabled={steps.length > 0 && excluded.length >= steps.length}
-                                          onClick={() => approvePlan(message, excluded)}
-                                          className="rounded-lg bg-[#2E2E2D] px-3 py-1.5 text-xs font-medium text-[#FAF9F6] hover:bg-[#1A1A19] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#EAE8E3] dark:text-[#171717] dark:hover:bg-white cursor-pointer"
-                                        >
-                                          Approve &amp; run
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            onPlanStatus?.(message.id, 'revising')
-                                            onComposerChange?.({ intent: 'plan' })
-                                            promptRef.current?.focus()
-                                          }}
-                                          className="rounded-lg border border-[#E5E3DF] px-3 py-1.5 text-xs font-medium hover:bg-[#F1EFEA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:border-[#2C2C2A] dark:hover:bg-[#2C2C2A] cursor-pointer"
-                                        >
-                                          Revise plan
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            onPlanStatus?.(message.id, 'dismissed')
-                                            onComposerChange?.({ intent: 'auto' })
-                                          }}
-                                          className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#6E6D6A] hover:bg-[#F1EFEA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-[#9E9D9A] dark:hover:bg-[#2C2C2A] cursor-pointer"
-                                        >
-                                          Dismiss
-                                        </button>
+                                      <input
+                                        type="text"
+                                        value={planNotes[message.id] ?? ''}
+                                        onChange={(e) => setPlanNotes((prev) => ({ ...prev, [message.id]: e.target.value }))}
+                                        placeholder="Something else… add an adjustment or note"
+                                        aria-label="Additional note for plan"
+                                        className="h-8 w-full rounded-xl border border-black/[0.07] bg-black/[0.025] px-3 text-xs text-[#18181B] outline-none placeholder:text-[#A1A1AA] focus:border-black/[0.18] dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-foreground dark:focus:border-white/[0.2]"
+                                      />
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-[11px] tabular-nums text-[#71717A] dark:text-muted-foreground">
+                                          {steps.length > 0 ? `${steps.length - excluded.length}/${steps.length} steps selected` : 'Ready to execute'}
+                                        </span>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onPlanStatus?.(message.id, 'dismissed')
+                                              onComposerChange?.({ intent: 'auto' })
+                                            }}
+                                            className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#71717A] hover:bg-black/[0.04] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-muted-foreground dark:hover:bg-white/[0.06] cursor-pointer"
+                                          >
+                                            Dismiss
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onPlanStatus?.(message.id, 'revising')
+                                              onComposerChange?.({ intent: 'plan' })
+                                              promptRef.current?.focus()
+                                            }}
+                                            className="rounded-lg border border-black/[0.08] px-3 py-1.5 text-xs font-medium hover:bg-black/[0.04] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:border-white/[0.1] dark:hover:bg-white/[0.06] cursor-pointer"
+                                          >
+                                            Revise plan
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={steps.length > 0 && excluded.length >= steps.length}
+                                            onClick={() => approvePlan(message, excluded)}
+                                            className="rounded-lg bg-[#18181B] px-3.5 py-1.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#27272A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40 dark:bg-foreground dark:text-background dark:hover:bg-white cursor-pointer"
+                                          >
+                                            Approve &amp; run
+                                          </button>
+                                        </div>
                                       </div>
                                     </PlanFooter>
                                   )}
@@ -1591,22 +1954,15 @@ export default function ChatArea({
                                 )}
                                 <SearchTrace tool={message.tool} sources={message.sources}
                                   queries={message.queries} researchPlan={message.researchPlan} />
-                                <TraceChips trace={message.trace} isStreaming={isStreamingMessage} />
-                                <ThinkingBlock thinking={message.thinking} isLive={isStreamingMessage}
-                                  isThinking={isStreamingMessage && !message.content} />
+                                <ToolTrace steps={message.trace} streaming={isStreamingMessage} />
+                                <ReasoningTrace text={message.thinking} running={isStreamingMessage && !message.content} />
                                 {renderReplyBody(message, isStreamingMessage, retry)}
                               </>
                             )}
                           </div>
 
                           {message.sender === 'user' && (
-                            <div className="w-8 h-8 rounded-full bg-[#EAE8E3] dark:bg-[#2C2C2A] border border-[#E5E3DF] dark:border-[#2C2C2A] flex items-center justify-center shrink-0 select-none">
-                              <HugeiconsIcon
-                                icon={UserIcon}
-                                size={18}
-                                className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                              />
-                            </div>
+                            <GradientAvatar name={profile.name || 'Atlas'} src={profile.avatarDataUrl} size={32} className="select-none" />
                           )}
                         </div>
                       )
@@ -1615,11 +1971,11 @@ export default function ChatArea({
                     {showPendingIndicator && (
                       <div className="flex gap-3.5 md:gap-5 pb-4 justify-start">
                         <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 select-none">
-                          <HugeiconsIcon icon={Message01Icon} size={16} className="text-[#6E6D6A] dark:text-[#9E9D9A]" />
+                          <HugeiconsIcon icon={Message01Icon} size={16} className="text-[#71717A] dark:text-muted-foreground" />
                         </div>
                         <div className="flex-1 flex items-center py-2">
                           {activeChat.isGeneratingImage ? (
-                            <div className="w-full max-w-56 aspect-[4/3] rounded-xl bg-[#EAE8E3] dark:bg-[#2C2C2A] overflow-hidden relative">
+                            <div className="w-full max-w-56 aspect-[4/3] rounded-xl bg-[#E4E4E7] dark:bg-muted overflow-hidden relative">
                               <div className="skeleton-shimmer absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/40 dark:via-white/10 to-transparent" />
                             </div>
                           ) : lastMessage?.runPhase ? (
@@ -1634,7 +1990,6 @@ export default function ChatArea({
                 )
               })()}
 
-              <div ref={messagesEndRef} />
             </div>
           )}
         </div>
@@ -1643,7 +1998,7 @@ export default function ChatArea({
       {selection && (
         <div role="toolbar" aria-label="Selection actions"
           style={{ top: selection.top, left: selection.left }}
-          className="fixed z-30 flex -translate-x-1/2 gap-0.5 rounded-lg border border-[#E5E3DF] bg-[#FAF9F6] p-0.5 shadow-md dark:border-[#2C2C2A] dark:bg-[#252523]">
+          className="fixed z-30 flex -translate-x-1/2 gap-0.5 rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-0.5 shadow-md dark:border-[#27272A] dark:bg-card">
           {([
             ['Explain', 'Explain this part of your reply in simpler terms:'],
             ['Shorten', 'Rewrite this part of your reply more concisely:'],
@@ -1652,7 +2007,7 @@ export default function ChatArea({
             <button key={label} type="button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => sendSelectionAction(instruction)}
-              className="rounded-md px-2.5 py-1 text-xs font-medium text-[#2E2E2D] hover:bg-[#F1EFEA] focus-visible:outline-2 focus-visible:outline-ring dark:text-[#EAE8E3] dark:hover:bg-[#2C2C2A] cursor-pointer">
+              className="rounded-md px-2.5 py-1 text-xs font-medium text-[#27272A] hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring dark:text-foreground dark:hover:bg-muted cursor-pointer">
               {label}
             </button>
           ))}
@@ -1661,8 +2016,8 @@ export default function ChatArea({
 
       {activeChat && activeChat.messages.length > 0 && showScrollButton && (
         <button
-          onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-          className="absolute bottom-40 left-1/2 -translate-x-1/2 z-20 w-9 h-9 rounded-full bg-[#FAF9F6]/10 dark:bg-[#252523]/10 backdrop-blur-md shadow-[inset_0_0_4px_4px_rgba(23,23,23,0.1)] border border-[#E5E3DF] dark:border-[#2C2C2A]  flex items-center justify-center text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#F1EFEA]/10 dark:hover:bg-[#2C2C2A]/10 transition-colors cursor-pointer"
+          onClick={() => scrollContainerRef.current?.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: 'smooth' })}
+          className="absolute bottom-40 left-1/2 -translate-x-1/2 z-20 w-9 h-9 rounded-full bg-[#FFFFFF]/10 dark:bg-card/10 backdrop-blur-md shadow-[inset_0_0_4px_4px_rgba(23,23,23,0.1)] border border-[#E4E4E7] dark:border-[#27272A]  flex items-center justify-center text-[#71717A] dark:text-muted-foreground hover:text-[#27272A] dark:hover:text-foreground hover:bg-[#F4F4F5]/10 dark:hover:bg-muted/10 transition-colors cursor-pointer"
           title="Scroll to bottom"
         >
           <HugeiconsIcon icon={ArrowDown} size={16} />
@@ -1678,6 +2033,7 @@ export default function ChatArea({
               prefill={prefill}
               onSubmitPrompt={handlePromptSubmit}
               modelPicker={modelPicker}
+              contextMeter={contextMeterNode}
               canSend={activeModels.length > 0}
               isBusy={activeChat.isSending}
               toolCallsAvailable={toolCallsAvailable}
@@ -1686,6 +2042,7 @@ export default function ChatArea({
               draftKind={composerPreference?.draftKind}
               onIntentChange={(intent: ChatIntent) => onComposerChange?.({ intent })}
               onDraftKindChange={(draftKind) => onComposerChange?.({ draftKind })}
+              onOpenConnections={() => onOpenSettings?.()}
               onStop={() => onStopSending(activeChat.id)}
             />
           </div>

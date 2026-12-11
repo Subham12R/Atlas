@@ -1,13 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import DocumentStudio from '@/components/studio/DocumentStudio'
+import { createChatFile, downloadMarkdown, loadDocuments, type StudioDocument } from '@/lib/documents'
+import { spring } from '@/lib/motion'
+import { toast } from '@/lib/toasts'
+import TitleBar from '@/components/TitleBar'
 import Sidebar from '@/components/Sidebar'
 import ChatArea, { Chat, Message, MessageAttachment, type PlanStatus, type SendOptions } from '@/components/ChatArea'
 import Library from '@/components/Library'
-import Profile from '@/components/Profile'
+import Profile, { type SettingsPage } from '@/components/Profile'
 import Help from '@/components/Help'
 import type { Attachment, FileAttachment } from '@/components/ui/chatgpt-prompt-input'
 import { modeForTool, type AgentEvent } from '@/lib/agent-events.mjs'
 import type { ExecutionMode } from '@/lib/modes'
-import { supportsImageGeneration, type ComposerPreference } from '@/lib/chat-intent'
+import { supportsImageGeneration, type ChatIntent, type ComposerPreference } from '@/lib/chat-intent'
 import { conversationHistory, followsSearch, isContinuation, resolveSearchPrompt } from '@/lib/conversation'
 
 interface UserProfile {
@@ -32,8 +38,31 @@ import {
   sendAgentStream,
   type DraftKind,
   type ImagePayload,
-  type MemoryRecall
+  type MemoryRecall,
+  type ModelFallback,
+  type RouteDecision,
+  type ToolPermission
 } from '@/lib/api'
+
+const TOOL_PERMISSIONS_KEY = 'atlas.toolPermissions'
+
+function readToolPermissions(): Partial<Record<ToolPermission['scope'], 'allow' | 'ask'>> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(TOOL_PERMISSIONS_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveToolPermission(scope: ToolPermission['scope'], policy: 'allow' | 'ask'): void {
+  try {
+    const next = { ...readToolPermissions(), [scope]: policy }
+    localStorage.setItem(TOOL_PERMISSIONS_KEY, JSON.stringify(next))
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function timestamp(): string {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -49,6 +78,16 @@ const IMAGE_INTENT_RE =
 
 function detectImageIntent(content: string): boolean {
   return IMAGE_INTENT_RE.test(content)
+}
+
+const MARKDOWN_INTENT_RE =
+  /\b(create|make|write|generate|export|prepare|draft|save|turn|convert)\b[^!?\n]{0,90}(?:\bmarkdown\b|\.md\b|\bmd file\b)/i
+
+const PDF_INTENT_RE =
+  /\b(generate|create|make|write|build|export|prepare|draft|turn\s+(?:this|it|that)\s+into)\b[^.!?\n]{0,50}\b(pdf|printable\s+pdf)\b/i
+
+function detectPdfIntent(content: string): boolean {
+  return PDF_INTENT_RE.test(content)
 }
 
 /** Inlines attached text files as fenced blocks after the prompt text -- the
@@ -134,9 +173,42 @@ function Home(): React.JSX.Element {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeView, setActiveView] = useState<View>('chat')
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>('account')
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null)
+  const openSettings = (page: SettingsPage = 'account'): void => {
+    setSettingsPage(page)
+    setActiveView('profile')
+  }
   const [profile, setProfile] = useState<UserProfile | null>(null)
+  const [studioOpen, setStudioOpen] = useState(false)
+  const [studioDocId, setStudioDocId] = useState<string | null>(null)
+  const [studioWidth, setStudioWidth] = useState(() =>
+    typeof window !== 'undefined' ? Math.max(440, Math.min(760, Math.round(window.innerWidth * 0.48))) : 560
+  )
+  const pendingToolApprovals = useRef(
+    new Map<
+      string,
+      {
+        chatId: string
+        content: string
+        provider: string
+        model: string | null
+        attachments: Attachment[]
+        mode: ExecutionMode
+        draftKind: DraftKind
+        options: SendOptions
+        route: RouteDecision
+        tool: string
+        scope: ToolPermission['scope']
+      }
+    >()
+  )
 
   const activeChat = chats.find((chat) => chat.id === activeChatId) || null
+  const [panelChatId, setPanelChatId] = useState<string | null>(null)
+  const panelVisible = studioOpen && panelChatId === activeChatId
+  const selectedDocId = studioDocId ?? [...activeChat?.messages ?? []].reverse().find(m => m.document?.docId)?.document?.docId
+  const panelDocument = selectedDocId ? activeChat?.messages.find(m => m.document?.docId === selectedDocId)?.document : undefined
   const abortControllers = useRef(new Map<string, AbortController>())
   const queuedMessages = useRef(
     new Map<
@@ -160,7 +232,12 @@ function Home(): React.JSX.Element {
   // Restore chat history saved to disk from a previous session.
   useEffect(() => {
     window.api.getChats().then((stored) => {
-      setChats(stored as Chat[])
+      setChats((stored as Chat[]).map(chat => ({
+        ...chat, isSending: false, queuedCount: 0,
+        messages: (chat.messages ?? []).map(m => m.document?.status === 'writing'
+          ? { ...m, content: 'File creation was interrupted. Retry this message to finish it.', document: undefined }
+          : m)
+      })))
       hasLoadedStoredChats.current = true
       setChatsLoaded(true)
     })
@@ -211,6 +288,31 @@ function Home(): React.JSX.Element {
       threadId: null
     }
     setChats((prev) => [newChat, ...prev])
+    setActiveChatId(newId)
+    setSearchQuery('')
+    setActiveView('chat')
+  }
+
+  const handleStartFromTemplate = (opts: { intent: ChatIntent; draftKind?: DraftKind }): void => {
+    const newId = `chat-${Date.now()}`
+    const newChat: Chat = {
+      id: newId,
+      title: 'New Session',
+      isPinned: false,
+      timestamp: 'Just now',
+      messages: [],
+      provider: null,
+      sessionId: null,
+      threadId: null
+    }
+    setChats((prev) => [newChat, ...prev])
+    setComposerByChat((prev) => ({
+      ...prev,
+      [newId]: {
+        intent: opts.intent,
+        draftKind: opts.draftKind ?? 'research_brief'
+      }
+    }))
     setActiveChatId(newId)
     setSearchQuery('')
     setActiveView('chat')
@@ -294,7 +396,7 @@ function Home(): React.JSX.Element {
       [],
       r?.mode ?? 'auto',
       r?.draftKind ?? 'research_brief',
-      { reasoning: r?.reasoning ?? 'medium', allowCloud: r?.allowCloud ?? false },
+      { reasoning: r?.reasoning ?? 'medium', allowCloud: r?.allowCloud ?? false, connectedApps: r?.connectedApps },
       reply
     )
     return true
@@ -303,6 +405,46 @@ function Home(): React.JSX.Element {
   const openThread = (threadId: string): (() => void) | undefined => {
     const target = chats.find((c) => c.threadId === threadId && c.id !== activeChatId)
     return target ? () => setActiveChatId(target.id) : undefined
+  }
+
+  const handleStudioDocumentChange = (doc: StudioDocument): void => {
+    setChats((prev) =>
+      prev.map((chat) => {
+        if (!chat.messages.some((m) => m.document?.docId === doc.id)) return chat
+        return {
+          ...chat,
+          messages: chat.messages.map((m) =>
+            m.document?.docId === doc.id
+              ? {
+                  ...m,
+                  document: {
+                    ...m.document,
+                    title: doc.title,
+                    versionCount: doc.versions.length
+                  }
+                }
+              : m
+          )
+        }
+      })
+    )
+  }
+
+  const startStudioResize = (e: React.MouseEvent): void => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = studioWidth
+    const onMove = (ev: MouseEvent): void => {
+      const max = Math.max(420, Math.round(window.innerWidth * 0.72))
+      const next = Math.max(420, Math.min(max, startWidth - (ev.clientX - startX)))
+      setStudioWidth(next)
+    }
+    const onUp = (): void => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
   }
 
   const handleSendMessage = async (
@@ -316,7 +458,15 @@ function Home(): React.JSX.Element {
     /** Reasoning level and Auto's cloud policy; provider === 'auto' lets the router pick. */
     options: SendOptions = { reasoning: 'medium', allowCloud: false },
     /** Regenerate this assistant reply in place instead of appending a turn. */
-    retryOf?: Message
+    retryOf?: Message,
+    /** Internal continuation after user resolves an Auto tool permission card. */
+    approvedToolOverride?: {
+      skipUserMessage?: boolean
+      skipAutoTools?: boolean
+      grantedTool?: string | null
+      route?: RouteDecision | null
+      approvalMessageId?: string
+    }
   ): Promise<void> => {
     let chatId = activeChatId
     let baseChat = chatId ? chats.find((c) => c.id === chatId) : undefined
@@ -359,6 +509,7 @@ function Home(): React.JSX.Element {
         const { new: blank, ...rest } = prev
         return blank ? { ...rest, [newId]: blank } : rest
       })
+      if (panelVisible) setPanelChatId(chatId)
       setActiveChatId(chatId)
     }
 
@@ -367,8 +518,16 @@ function Home(): React.JSX.Element {
     // A plain-text image request with no tool explicitly picked (and nothing
     // attached, since an attachment implies vision/file context instead)
     // still routes to real image generation -- see detectImageIntent above.
-    const resolvedTool =
-      tool || (attachments.length === 0 && detectImageIntent(content) ? 'generateImage' : tool)
+    const lastFile = baseChat.messages.at(-1)?.document
+    const revisingFile = lastFile?.status === 'ready' &&
+      /^(?:(?:please|can you|could you)\s+)?(?:revise|update|shorten|expand|rewrite|add|remove|replace|make (?:it|this|that))\b/i.test(content.trim())
+    let resolvedTool = tool
+    if (!tool && mode === 'auto') {
+      if (detectPdfIntent(content)) resolvedTool = 'createPdf'
+      else if (MARKDOWN_INTENT_RE.test(content)) resolvedTool = 'createMarkdown'
+      else if (attachments.length === 0 && detectImageIntent(content)) resolvedTool = 'generateImage'
+      else if (revisingFile) resolvedTool = lastFile.format === 'md' ? 'createMarkdown' : 'createPdf'
+    }
 
     // Images are saved to disk up front (so chat history stores a small file
     // path, not a multi-MB base64 blob) and also kept as base64 to hand the
@@ -402,7 +561,10 @@ function Home(): React.JSX.Element {
     // A retry replays against the history before its own prompt, and swaps
     // the reply in place; on failure/stop the original comes back (never lost).
     const retryIndex = retryOf ? baseChat.messages.findIndex((m) => m.id === retryOf.id) : -1
-    const history = retryIndex > 0 ? baseChat.messages.slice(0, retryIndex - 1) : baseChat.messages
+    const rawHistory = retryIndex > 0 ? baseChat.messages.slice(0, retryIndex - 1) : baseChat.messages
+    const history = approvedToolOverride?.approvalMessageId
+      ? rawHistory.filter((m) => m.id !== approvedToolOverride.approvalMessageId)
+      : rawHistory
     let assistantMsgId: string | null = null
     const putReply = (messages: Message[], reply: Message): Message[] =>
       retryOf && messages.some((m) => m.id === retryOf.id)
@@ -425,7 +587,10 @@ function Home(): React.JSX.Element {
         return {
           ...chat,
           title,
-          messages: retryOf ? chat.messages : [...chat.messages, userMsg],
+          messages:
+            retryOf || approvedToolOverride?.skipUserMessage
+              ? chat.messages
+              : [...chat.messages, userMsg],
           autoModel: provider === 'auto',
           isSending: true,
           isGeneratingImage: resolvedTool === 'generateImage'
@@ -520,6 +685,43 @@ function Home(): React.JSX.Element {
       return
     }
 
+    if (resolvedTool === 'createPdf' || resolvedTool === 'createMarkdown') {
+      const format = resolvedTool === 'createPdf' ? 'pdf' : 'md'
+      const label = format === 'pdf' ? 'PDF' : 'Markdown file'
+      const id = crypto.randomUUID()
+      assistantMsgId = id
+      const reply: Message = {
+        id, sender: 'assistant', timestamp: timestamp(), tool: resolvedTool,
+        content: `I’ll create the ${label} and attach it here.`,
+        document: { requestId: id, format, title: '', status: 'writing' }
+      }
+      setChats(prev => prev.map(chat => chat.id === targetChatId
+        ? { ...chat, messages: putReply(chat.messages, reply) } : chat))
+      let finished: Message
+      try {
+        const docs = loadDocuments()
+        const context = history.map(m => {
+          const source = m.document?.markdown ?? docs.find(d => d.id === m.document?.docId)?.html
+          return `${m.sender}: ${source ?? m.content}`
+        }).join('\n\n').slice(-18000)
+        const document = await createChatFile({
+          id, format, provider, model, context, instruction: applyAttachments(content, attachments)
+        }, controller.signal)
+        finished = { ...reply, document }
+      } catch (error) {
+        const detail = controller.signal.aborted ? 'Stopped.' : error instanceof Error ? error.message : 'Writing failed.'
+        finished = { ...reply, content: detail, document: undefined }
+      }
+      const superseded = abortControllers.current.has(targetChatId) && abortControllers.current.get(targetChatId) !== controller
+      setChats(prev => prev.map(chat => chat.id === targetChatId ? {
+        ...chat, isSending: superseded && chat.isSending,
+        messages: retryOf && !finished.document ? restoreOriginal(chat.messages, finished.content)
+          : chat.messages.map(m => m.id === id ? finished : m)
+      } : chat))
+      if (abortControllers.current.get(targetChatId) === controller) abortControllers.current.delete(targetChatId)
+      return
+    }
+
     // assistantMsgId (declared above) is set once the (empty) placeholder is
     // pushed, so a failure partway through streaming can turn that same
     // bubble into the error instead of leaving a blank one beside it.
@@ -528,14 +730,17 @@ function Home(): React.JSX.Element {
       const autoModel = provider === 'auto'
       const requestedAgentMode = modeForTool(resolvedTool)
       // Auto model: the router picks provider/model (cloud only with opt-in). Auto intent:
-      // it also classifies the mode and may add a tool call for current web info.
-      const route = autoModel || (mode === 'auto' && requestedAgentMode === 'chat')
-        ? await routeTurn(content.trim() || 'Describe the attached image.', mode,
-            autoModel ? undefined : { provider, model: model || '' },
-            controller.signal,
-            { allowCloud: options.allowCloud, reasoning: options.reasoning, agentMode: requestedAgentMode,
-              followsSearch: followsSearch(content, history) })
-        : null
+      // it also classifies the mode and may add a tool call based on prompt requirements.
+      const route = approvedToolOverride
+        ? (approvedToolOverride.route ?? null)
+        : autoModel || (mode === 'auto' && requestedAgentMode === 'chat')
+          ? await routeTurn(content.trim() || 'Describe the attached image.', mode,
+              autoModel ? undefined : { provider, model: model || '' },
+              controller.signal,
+              { allowCloud: options.allowCloud, reasoning: options.reasoning, agentMode: requestedAgentMode,
+                followsSearch: followsSearch(content, history),
+                hasAttachments: attachments.some((a) => a.kind === 'file') })
+          : null
       if (route && (
         !['ready', 'degraded'].includes(route.state) || !route.model || !route.provider ||
         (!autoModel && route.provider !== provider) ||
@@ -543,8 +748,55 @@ function Home(): React.JSX.Element {
       )) {
         throw new ApiError(409, route.reason || 'No permitted model is available')
       }
+      if (!approvedToolOverride && !resolvedTool && route?.tool && route.tool_permission && imagePayloads.length === 0) {
+        const perm = route.tool_permission
+        const saved = readToolPermissions()[perm.scope]
+        if (saved !== 'allow' && (perm.level === 'ask' || saved === 'ask')) {
+          const approvalId = `perm-${Date.now()}`
+          const approvalMsg: Message = {
+            id: approvalId,
+            sender: 'assistant',
+            content: '',
+            timestamp: timestamp(),
+            provider: route.provider ?? provider,
+            model: route.model ?? undefined,
+            toolApproval: {
+              id: approvalId,
+              scope: perm.scope,
+              label: perm.label,
+              reason: perm.reason,
+              tool: route.tool,
+              status: 'pending'
+            }
+          }
+          pendingToolApprovals.current.set(approvalId, {
+            chatId: targetChatId,
+            content,
+            provider,
+            model,
+            attachments,
+            mode,
+            draftKind,
+            options,
+            route,
+            tool: route.tool,
+            scope: perm.scope
+          })
+          setChats((prev) =>
+            prev.map((chat) =>
+              chat.id === targetChatId
+                ? { ...chat, messages: putReply(chat.messages, approvalMsg), isSending: false }
+                : chat
+            )
+          )
+          abortControllers.current.delete(targetChatId)
+          return
+        }
+      }
       // Safe-tool runs reject images, so a vision turn keeps plain chat.
-      const routedTool = resolvedTool || (imagePayloads.length ? null : route?.tool) || null
+      const routedTool = approvedToolOverride
+        ? (approvedToolOverride.skipAutoTools ? null : (approvedToolOverride.grantedTool ?? null))
+        : resolvedTool || (imagePayloads.length ? null : route?.tool) || null
       const agentMode = modeForTool(routedTool)
       const reasoning = route?.reasoning ?? options.reasoning
       // Only an explicitly selected cloud model can leave the loopback-only Auto path.
@@ -567,7 +819,8 @@ function Home(): React.JSX.Element {
         chatModel = routedModel
       }
 
-      let promptToSend = buildFormattingRules() + applyAttachments(content, attachments)
+      const appContext = options.connectedApps?.length ? `[Use connected apps: ${options.connectedApps.join(', ')}]\n` : ''
+      let promptToSend = appContext + buildFormattingRules() + applyAttachments(content, attachments)
       if (profile) {
         promptToSend = buildPersonalizationContext(profile) + promptToSend
       }
@@ -575,7 +828,7 @@ function Home(): React.JSX.Element {
       // reply it replaces); the server resets the session's conversation to it.
       const transcript = conversationHistory(history)
       // A search-mode continuation searches the previous search question, not the word itself.
-      const agentPrompt = resolveSearchPrompt(content, history)
+      const agentPrompt = appContext + resolveSearchPrompt(content, history)
 
       if (controller.signal.aborted) throw new ApiAborted('request aborted')
       if (!sessionId) {
@@ -608,7 +861,7 @@ function Home(): React.JSX.Element {
         isNew: true,
         tool: routedTool || undefined,
         routeReason: route
-          ? `${route.mode} · ${route.model} · ${reasoning} reasoning${route.tool ? ` · ${route.tool === 'safeTools' ? 'tools' : 'web search'}` : ''} · ${route.reason}`
+          ? `${route.mode} · ${route.model} · ${reasoning} reasoning${routedTool ? ` · ${routedTool === 'safeTools' ? 'tools' : routedTool === 'deepResearch' ? 'deep research' : 'web search'}` : ''} · ${route.reason}`
           : undefined
       }
 
@@ -620,7 +873,34 @@ function Home(): React.JSX.Element {
         )
       )
 
+      const handleModelFallback = (modelFallback: ModelFallback): void => {
+        toast.push({ id: `fallback-${assistantMsgId}`, scope: targetChatId, ttl: 7000, title: 'Switched model',
+          description: `${modelFallback.from.split(':').slice(1).join(':')} → ${modelFallback.to.split(':').slice(1).join(':')}`,
+          mono: true, glyph: { type: 'cells', cols: 2, cells: ['red', 'green'] } })
+        setChats((prev) =>
+          prev.map((chat) => {
+            if (chat.id !== targetChatId) return chat
+            return {
+              ...chat,
+              messages: chat.messages.map((message) =>
+                message.id === assistantMsgId ? { ...message, modelFallback } : message
+              )
+            }
+          })
+        )
+      }
+
       const handleMemoryRecall = (memory: MemoryRecall): void => {
+        const scored = [...memory.hits, ...(memory.documents ?? [])]
+          .map((hit) => hit.score).filter((score): score is number => typeof score === 'number')
+        if (scored.length) {
+          const docs = memory.documents?.length ?? 0
+          const notes = scored.length - docs
+          toast.push({ id: `recall-${assistantMsgId}`, scope: targetChatId, ttl: 5000,
+            title: `Recalled ${[notes && `${notes} memor${notes === 1 ? 'y' : 'ies'}`, docs && `${docs} passage${docs === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}`,
+            description: `best match ${Math.round(Math.max(...scored) * 100)}%`,
+            glyph: { type: 'bars', values: scored.slice(0, 7), highlight: scored.indexOf(Math.max(...scored.slice(0, 7))) } })
+        }
         setChats((prev) =>
           prev.map((chat) => {
             if (chat.id !== targetChatId) return chat
@@ -694,6 +974,7 @@ function Home(): React.JSX.Element {
                     queries: event.queries || message.queries,
                     attachmentSources: event.attachments || message.attachmentSources,
                     draft: event.draft || undefined,
+                    grounding: event.grounding || undefined,
                     runStatus: event.status,
                     runPhase: event.reason || undefined
                   }
@@ -719,14 +1000,14 @@ function Home(): React.JSX.Element {
                     runPhase: event.tool === 'fetch_page' ? 'Reading sources' : 'Searching',
                     trace: [...(message.trace || []), {
                       label: event.query ? `${event.tool.replace(/_/g, ' ')}: ${event.query}` : event.tool.replace(/_/g, ' '),
-                      tool: event.tool, status: 'running', detail: event.query
+                      tool: event.tool, callId: event.call_id, status: 'running', detail: event.query
                     }]
                   }
                 }
                 if (event.type === 'tool.progress') return { ...message, runPhase: event.phase }
                 if (event.type === 'tool.completed' || event.type === 'tool.failed') {
                   const trace = [...(message.trace || [])]
-                  const index = trace.findLastIndex((step) => step.tool === event.tool && step.status === 'running')
+                  const index = trace.findLastIndex((step) => step.tool === event.tool && step.status === 'running' && (!event.call_id || step.callId === event.call_id))
                   const status = event.type === 'tool.failed' ? 'failed' as const : 'done' as const
                   if (index >= 0) trace[index] = { ...trace[index], status, detail: event.reason || trace[index].detail }
                   else trace.push({ label: event.tool.replace(/_/g, ' '), tool: event.tool, status, detail: event.reason })
@@ -755,7 +1036,8 @@ function Home(): React.JSX.Element {
               .map((att) => ({ id: att.id, name: att.name, mime: 'text/plain', content: att.content }))
           }, handleAgentEvent, controller.signal)
         : sendMessageStream(sessionId as string, promptToSend, imagePayloads, handleStreamToken,
-            handleMemoryRecall, controller.signal, turnMode, reasoning, transcript, handleThinking)
+            handleMemoryRecall, controller.signal, turnMode, reasoning, transcript, handleThinking,
+            handleModelFallback)
 
       try {
         await runTurn()
@@ -856,8 +1138,19 @@ function Home(): React.JSX.Element {
   }
 
   return (
-    <div className="h-full w-full flex bg-[#FAF9F6] dark:bg-[#171717] overflow-hidden">
-      <Sidebar
+    <div className="flex h-full w-full flex-col overflow-hidden bg-white dark:bg-chrome">
+      <div className="flex h-11 shrink-0">
+        <div className={isSidebarCollapsed && activeView !== 'profile' ? 'w-[124px] shrink-0' : 'w-64 shrink-0'}>
+          <TitleBar sidebarCollapsed={isSidebarCollapsed}
+            onToggleSidebar={activeView === 'profile' ? undefined : () => setIsSidebarCollapsed(v => !v)} />
+        </div>
+        <div ref={setHeaderSlot} className="window-header flex min-w-0 flex-1 items-center rounded-tl-xl bg-white px-3 dark:bg-background">
+          {activeView !== 'chat' && <span className="text-sm font-medium">{{ library: 'My Library', help: 'Help', profile: 'Settings' }[activeView]}</span>}
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 overflow-hidden bg-white dark:bg-background">
+      {/* One shared left rail: Settings swaps its own navigation into this column. */}
+      {activeView !== 'profile' && <Sidebar
         isCollapsed={isSidebarCollapsed}
         setIsCollapsed={setIsSidebarCollapsed}
         activeChatId={activeChatId}
@@ -873,9 +1166,10 @@ function Home(): React.JSX.Element {
         onDeleteChat={handleDeleteChat}
         onRenameChat={handleRenameChat}
         onOpenLibrary={() => setActiveView('library')}
-        onOpenProfile={() => setActiveView('profile')}
+        onOpenProfile={openSettings}
         onOpenHelp={() => setActiveView('help')}
-      />
+        activeView={activeView}
+      />}
 
       {activeView === 'library' && (
         <Library
@@ -888,33 +1182,158 @@ function Home(): React.JSX.Element {
           onTogglePin={handleTogglePin}
           onDeleteChat={handleDeleteChat}
           onRenameChat={handleRenameChat}
+          onNewChat={handleNewChat}
+          onCreateFromTemplate={handleStartFromTemplate}
+          onOpenStudioDocument={(docId, chatId) => {
+            if (chatId) setActiveChatId(chatId)
+            setPanelChatId(chatId ?? activeChatId)
+            setStudioDocId(docId)
+            setStudioOpen(true)
+            setActiveView('chat')
+          }}
         />
       )}
-      {activeView === 'profile' && <Profile onClose={() => setActiveView('chat')} />}
+      {activeView === 'profile' && <Profile initialSection={settingsPage} onClose={() => setActiveView('chat')} />}
       {activeView === 'help' && <Help onClose={() => setActiveView('chat')} />}
       {activeView === 'chat' && (
-        <ChatArea
-          isSidebarCollapsed={isSidebarCollapsed}
-          setIsSidebarCollapsed={setIsSidebarCollapsed}
-          activeChat={activeChat}
-          composerPreference={composerByChat[activeChatId ?? 'new']}
-          onComposerChange={(update) => {
-            const key = activeChatId ?? 'new'
-            setComposerByChat((prev) => ({ ...prev, [key]: {
-              intent: update.intent ?? prev[key]?.intent ?? 'auto',
-              draftKind: update.draftKind ?? prev[key]?.draftKind ?? 'research_brief'
-            } }))
-          }}
-          onSendMessage={handleSendMessage}
-          onNewChat={handleNewChat}
-          onTogglePin={handleTogglePin}
-          onMessageRevealed={handleMessageRevealed}
-          onStopSending={handleStopSending}
-          onRetryMessage={handleRetryMessage}
-          onPlanStatus={handlePlanStatus}
-          openThread={openThread}
-        />
+        <div className="flex min-w-0 flex-1 overflow-hidden">
+          <ChatArea
+            headerSlot={headerSlot}
+            isSidebarCollapsed={isSidebarCollapsed}
+            setIsSidebarCollapsed={setIsSidebarCollapsed}
+            activeChat={activeChat}
+            composerPreference={composerByChat[activeChatId ?? 'new']}
+            onComposerChange={(update) => {
+              const key = activeChatId ?? 'new'
+              setComposerByChat((prev) => ({ ...prev, [key]: {
+                intent: update.intent ?? prev[key]?.intent ?? 'auto',
+                draftKind: update.draftKind ?? prev[key]?.draftKind ?? 'research_brief'
+              } }))
+            }}
+            onSendMessage={handleSendMessage}
+            onNewChat={handleNewChat}
+            onTogglePin={handleTogglePin}
+            onMessageRevealed={handleMessageRevealed}
+            onStopSending={handleStopSending}
+            onRetryMessage={handleRetryMessage}
+            onPlanStatus={handlePlanStatus}
+            onToolApprovalDecision={(messageId, decision) => {
+              const pending = pendingToolApprovals.current.get(messageId)
+              if (!pending) return
+              pendingToolApprovals.current.delete(messageId)
+              if (decision === 'always_allow') {
+                saveToolPermission(pending.scope, 'allow')
+              }
+              setChats((prev) =>
+                prev.map((chat) =>
+                  chat.id === pending.chatId
+                    ? {
+                        ...chat,
+                        messages: chat.messages.map((m) =>
+                          m.id === messageId && m.toolApproval
+                            ? {
+                                ...m,
+                                toolApproval: {
+                                  ...m.toolApproval,
+                                  status: decision === 'deny' ? 'denied' : 'approved',
+                                  alwaysAllowed: decision === 'always_allow'
+                                }
+                              }
+                            : m
+                        )
+                      }
+                    : chat
+                )
+              )
+              void handleSendMessage(
+                pending.content,
+                null,
+                pending.provider,
+                pending.model,
+                pending.attachments,
+                pending.mode,
+                pending.draftKind,
+                pending.options,
+                undefined,
+                {
+                  skipUserMessage: true,
+                  skipAutoTools: decision === 'deny',
+                  grantedTool: decision === 'deny' ? null : pending.tool,
+                  route: pending.route,
+                  approvalMessageId: messageId
+                }
+              )
+            }}
+            openThread={openThread}
+            onOpenSettings={() => openSettings('connections')}
+            documentPanelOpen={panelVisible}
+            onToggleDocumentPanel={() => {
+              setPanelChatId(activeChatId)
+              if (!panelVisible) setStudioDocId(null)
+              setStudioOpen(!panelVisible)
+            }}
+            activeDocumentId={panelVisible ? selectedDocId : null}
+            onOpenDocument={(docId) => {
+              setPanelChatId(activeChatId)
+              setStudioDocId(docId)
+              setStudioOpen(true)
+            }}
+            onOpenDraftAsPdf={(filename, draftContent) => {
+              void handleSendMessage(
+                `Turn this draft (${filename}) into a formatted printable PDF:\n\n${draftContent}`,
+                'createPdf',
+                activeChat?.provider ?? 'auto',
+                activeChat?.model ?? null,
+                [],
+                'auto',
+                'research_brief',
+                { reasoning: 'medium', allowCloud: true }
+              )
+            }}
+          />
+          <AnimatePresence initial={false}>
+            {panelVisible && (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize document panel"
+                  onMouseDown={startStudioResize}
+                  onDoubleClick={() => setStudioWidth(Math.round(window.innerWidth * 0.48))}
+                  className="w-1.5 shrink-0 cursor-col-resize bg-transparent"
+                />
+                <motion.section
+                  key="doc-studio-panel"
+                  aria-label="File panel"
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{ width: studioWidth, opacity: 1 }}
+                  exit={{ width: 0, opacity: 0 }}
+                  transition={spring.gentle}
+                  className="my-2 mr-2 flex max-w-[65%] shrink-0 overflow-hidden rounded-2xl bg-chrome p-1.5"
+                >
+                  {panelDocument?.format === 'md' ? (
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                      <header className="flex h-12 items-center gap-3 px-4 text-sm">
+                        <strong className="min-w-0 flex-1 truncate">{panelDocument.title.replace(/\.md$/i, '')}.md</strong>
+                        <button className="rounded-md px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10"
+                          onClick={() => downloadMarkdown(panelDocument.title, panelDocument.markdown ?? '')}>Export</button>
+                        <button className="window-tool" aria-label="Close document panel" onClick={() => setStudioOpen(false)}>×</button>
+                      </header>
+                      <pre className="flex-1 overflow-auto whitespace-pre-wrap break-words p-6 font-mono text-sm leading-6">{panelDocument.markdown}</pre>
+                    </div>
+                  ) : <DocumentStudio key={selectedDocId}
+                    onClose={() => setStudioOpen(false)}
+                    docId={selectedDocId}
+                    onDocumentChange={handleStudioDocumentChange}
+                    context={activeChat?.messages.map((m) => `${m.sender === 'user' ? 'User' : 'Atlas'}: ${m.content}`).join('\n\n') || undefined}
+                  />}
+                </motion.section>
+              </>
+            )}
+          </AnimatePresence>
+        </div>
       )}
+      </div>
     </div>
   )
 }

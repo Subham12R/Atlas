@@ -28,14 +28,23 @@ export interface SessionInfo {
 
 export type ReasoningLevel = 'off' | 'low' | 'medium' | 'high' | 'max'
 
+export interface ToolPermission {
+  scope: 'web_search' | 'deep_research' | 'apps' | 'local_tools'
+  label: string
+  reason: string
+  level: 'auto' | 'ask'
+}
+
 export interface RouteDecision {
   state: 'ready' | 'degraded' | 'no_eligible_model'
   mode: 'research' | 'coding' | 'documentation'
   provider: string | null
   model: string | null
   reason: string
-  /** Auto tool call the server chose for this turn (current web info), if any. */
-  tool?: 'searchWeb' | 'safeTools' | null
+  /** Auto tool call the server chose for this turn (current web/app/local task), if any. */
+  tool?: 'searchWeb' | 'deepResearch' | 'safeTools' | null
+  /** Permission metadata explaining why the tool was selected and whether user approval is required. */
+  tool_permission?: ToolPermission | null
   /** Level to send: exact for a picked model, policy-capped for Auto. */
   reasoning?: ReasoningLevel | null
 }
@@ -45,6 +54,7 @@ export interface RouteOptions {
   reasoning?: ReasoningLevel
   agentMode?: AgentTurnRequest['mode']
   followsSearch?: boolean
+  hasAttachments?: boolean
 }
 
 export function routeTurn(
@@ -59,7 +69,8 @@ export function routeTurn(
     body: JSON.stringify({
       prompt, mode, preference,
       allow_cloud: options.allowCloud, reasoning: options.reasoning, agent_mode: options.agentMode,
-      follows_search: options.followsSearch
+      follows_search: options.followsSearch,
+      has_attachments: options.hasAttachments
     }),
     signal
   })
@@ -226,14 +237,65 @@ export interface DocumentCitation {
   /** Which retrieval signals found it: 'meaning' (vector), 'keywords' (BM25), 'graph'. */
   via: string[]
   excerpt: string
+  /** 0-1 relevance; see server brain/scoring.py. */
+  score?: number | null
+  confidence?: Confidence | null
+}
+
+export type Confidence = 'high' | 'medium' | 'low' | 'context'
+
+export interface GroundingClaim {
+  claim: string
+  ids: string[]
+  support: number
+  label: 'supported' | 'partial' | 'unsupported'
+}
+
+/** How many cited claims the cited sources actually contain. */
+export interface Grounding {
+  checked: number
+  supported: number
+  partial: number
+  unsupported: number
+  rate: number | null
+  claims: GroundingClaim[]
 }
 
 export interface MemoryRecall {
   summary: boolean
   /** distance is null for keyword-only matches (e.g. while the embedding model loads). */
-  hits: { text: string; thread_id: string; distance: number | null }[]
+  hits: MemoryHit[]
   facts: string[]
   documents?: DocumentCitation[]
+  /** [M#] IDs the answer cited, and any it cited that were never recalled. */
+  cited?: string[]
+  invalid_citations?: string[]
+  /** A short follow-up was searched together with the chat's previous question. */
+  query_expanded?: boolean
+  grounding?: Grounding
+}
+
+export interface MemoryHit {
+  text: string
+  thread_id: string
+  distance: number | null
+  /** Citation ID for this turn, e.g. "M1". */
+  source_id?: string
+  role?: 'user' | 'assistant' | null
+  created_at?: string | null
+  via?: 'semantic' | 'keyword' | 'semantic+keyword' | 'recent'
+  same_thread?: boolean
+  score?: number | null
+  confidence?: Confidence | null
+  signals?: { semantic: number; lexical: number; recency: number; graph: boolean } | null
+}
+
+/** The selected model failed before answering and another one answered instead. */
+export interface ModelFallback {
+  /** "provider:model" */
+  from: string
+  to: string
+  reason: 'unavailable' | 'model_not_found' | 'auth' | 'empty_reply' | string
 }
 
 export interface MemoryStatus {
@@ -259,7 +321,9 @@ export async function sendMessageStream(
   /** The chat's prior turns; the server rebuilds the conversation from them each turn. */
   history?: HistoryTurn[],
   /** The model's thinking, streamed separately from the answer. */
-  onThinking?: (text: string) => void
+  onThinking?: (text: string) => void,
+  /** Another model answered because the selected one was unavailable. */
+  onFallback?: (fallback: ModelFallback) => void
 ): Promise<void> {
   const { url, token } = await getApiConnection()
   const res = await fetch(`${url}/sessions/${sessionId}/messages/stream`, {
@@ -302,7 +366,13 @@ export async function sendMessageStream(
         if (!trimmed.startsWith('data: ')) continue
 
         const dataStr = trimmed.slice(6)
-        let parsed: { text?: string; thinking?: string; error?: string; memory?: MemoryRecall }
+        let parsed: {
+          text?: string
+          thinking?: string
+          error?: string
+          memory?: MemoryRecall
+          fallback?: ModelFallback
+        }
         try {
           parsed = JSON.parse(dataStr)
         } catch (e) {
@@ -324,6 +394,9 @@ export async function sendMessageStream(
         }
         if (parsed.memory) {
           onMemory?.(parsed.memory)
+        }
+        if (parsed.fallback) {
+          onFallback?.(parsed.fallback)
         }
       }
     }
@@ -573,4 +646,269 @@ export function transcribeAudio(data: string, mime: string): Promise<{ text: str
     method: 'POST',
     body: JSON.stringify({ data, mime })
   })
+}
+
+// ---- One-click local models (Ollama, MLX) ----
+
+export interface CatalogModel {
+  id: string
+  name: string
+  runtime: 'ollama' | 'mlx'
+  ref: string
+  size_gb: number
+  tools: boolean
+  about: string
+  installed: boolean
+  available: boolean
+  fit?: ModelFit
+  recommended?: boolean
+}
+
+export interface ModelCatalog {
+  models: CatalogModel[]
+  specs?: SystemSpecs
+  ollama_running: boolean
+  mlx_supported: boolean
+  mlx_running: boolean
+}
+
+export interface DeployProgress {
+  phase: 'runtime' | 'download' | 'verify' | 'starting' | 'ready' | 'error'
+  message: string
+  completed?: number
+  total?: number
+}
+
+export type ModelFit = 'great' | 'ok' | 'tight' | 'too_big' | 'unknown'
+
+export interface SystemSpecs {
+  os: string
+  arch: string
+  cpu: string
+  cpu_cores: number
+  performance_cores: number | null
+  efficiency_cores: number | null
+  memory_gb: number
+  gpu: string | null
+  vram_gb: number | null
+  unified_memory: boolean
+  model_budget_gb: number
+  mlx_supported: boolean
+  disk_free_gb: number | null
+}
+
+export interface HubModel {
+  ref: string
+  runtime: 'ollama' | 'mlx'
+  kind: 'gguf' | 'mlx'
+  downloads: number
+  likes: number
+  updated: string | null
+  size_gb: number | null
+  fit: ModelFit
+}
+
+export interface HubQuant {
+  quant: string
+  size_gb: number
+  fit: ModelFit
+  pull: string
+}
+
+export interface ResolvedModel {
+  ref: string
+  kind: 'gguf' | 'mlx' | 'safetensors'
+  runtime: 'ollama' | 'mlx'
+  downloads: number
+  likes: number
+  pipeline: string | null
+  license: string | null
+  updated: string | null
+  quants?: HubQuant[]
+  default_quant?: string
+  size_gb?: number
+  fit?: ModelFit
+  note?: string | null
+}
+
+export interface InstalledModel {
+  runtime: 'ollama' | 'mlx'
+  ref: string
+  size_gb: number
+  params?: string
+  quant?: string
+  family?: string
+}
+
+export interface RunningModel {
+  runtime: 'ollama' | 'mlx'
+  ref: string
+  size_gb?: number
+  vram_gb?: number
+  context?: number
+  expires?: string
+  port?: number
+}
+
+export interface ModelSettings {
+  temperature?: number
+  top_p?: number
+  top_k?: number
+  max_tokens?: number
+  num_ctx?: number
+  repeat_penalty?: number
+  system_prompt?: string
+}
+
+export function getSystemSpecs(): Promise<SystemSpecs> {
+  return request('/models/system')
+}
+
+export function getLatestModels(kind: 'gguf' | 'mlx'): Promise<{ models: HubModel[] }> {
+  return request(`/models/latest?kind=${kind}`)
+}
+
+export function resolveHubModel(ref: string): Promise<ResolvedModel> {
+  return request(`/models/resolve?ref=${encodeURIComponent(ref)}`)
+}
+
+export function getInstalledModels(): Promise<{ models: InstalledModel[]; running: RunningModel[] }> {
+  return request('/models/installed')
+}
+
+export function stopModel(runtime: 'ollama' | 'mlx', ref: string): Promise<{ ok: boolean }> {
+  return request('/models/stop', { method: 'POST', body: JSON.stringify({ runtime, ref }) })
+}
+
+export function removeModel(runtime: 'ollama' | 'mlx', ref: string): Promise<{ ok: boolean }> {
+  return request('/models/remove', { method: 'POST', body: JSON.stringify({ runtime, ref }) })
+}
+
+export function getModelSettings(): Promise<{ settings: Record<string, ModelSettings>; limits: Record<string, [number, number]> }> {
+  return request('/models/settings')
+}
+
+export function saveModelSettings(model: string, settings: ModelSettings): Promise<{ model: string; settings: ModelSettings }> {
+  return request('/models/settings', { method: 'PUT', body: JSON.stringify({ model, ...settings }) })
+}
+
+export function getModelCatalog(): Promise<ModelCatalog> {
+  return request('/models/catalog')
+}
+
+export function stopMlxServer(): Promise<{ ok: boolean }> {
+  return request('/models/mlx/stop', { method: 'POST' })
+}
+
+/** POST a JSON body and read back `data: {...}` server-sent events. */
+async function postEvents<T>(path: string, body: unknown, onEvent: (event: T) => void, signal?: AbortSignal): Promise<void> {
+  const { url, token } = await getApiConnection()
+  const res = await fetch(`${url}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+    signal
+  })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const parsed = await res.json()
+      detail = typeof parsed.detail === 'string' ? parsed.detail : detail
+    } catch {
+      // Non-JSON error response.
+    }
+    throw new ApiError(res.status, detail)
+  }
+  const reader = res.body?.getReader()
+  if (!reader) throw new ApiError(502, 'No response body')
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        try {
+          onEvent(JSON.parse(line.slice(6)) as T)
+        } catch {
+          // Ignore a malformed event line.
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/** Download (if needed), start and select a local model, reporting progress. */
+export function deployModel(
+  runtime: 'ollama' | 'mlx',
+  ref: string,
+  onProgress: (event: DeployProgress) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  return postEvents('/models/deploy', { runtime, ref, activate: true }, onProgress, signal)
+}
+
+// ---- Document studio ----
+
+export type ComposeEvent =
+  | { delta: string }
+  | { done: true; title: string; html: string; markdown?: never }
+  | { done: true; title: string; markdown: string; html?: never }
+  | { error: string }
+
+/** Write a new document, or revise `html` by `instruction`; streams deltas then the article. */
+export function composeDocument(
+  body: { provider: string; model?: string | null; instruction: string; format?: 'pdf' | 'md'; html?: string | null; context?: string; selection?: string | null },
+  onEvent: (event: ComposeEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  return postEvents('/docs/compose', body, onEvent, signal)
+}
+
+/** Mermaid source for a described diagram; the app renders it to SVG. */
+export function generateDiagram(body: { provider: string; model?: string | null; description: string }): Promise<{ code: string }> {
+  return request('/docs/diagram', { method: 'POST', body: JSON.stringify(body) })
+}
+
+// ---- App connections (Composio) ----
+
+export interface Toolkit {
+  slug: string
+  name: string
+  connected: boolean
+}
+
+export interface ConnectionsStatus {
+  configured: boolean
+  toolkits: Toolkit[]
+}
+
+export function getConnections(): Promise<ConnectionsStatus> {
+  return request('/connections')
+}
+
+export function setComposioKey(apiKey: string): Promise<ConnectionsStatus> {
+  return request('/settings/composio', { method: 'PUT', body: JSON.stringify({ api_key: apiKey }) })
+}
+
+export function clearComposioKey(): Promise<{ ok: boolean }> {
+  return request('/settings/composio', { method: 'DELETE' })
+}
+
+export function startConnection(toolkit: string): Promise<{ redirect_url: string; connected_account_id: string | null }> {
+  return request(`/connections/${encodeURIComponent(toolkit)}/link`, { method: 'POST' })
+}
+
+export function connectionStatus(accountId: string): Promise<{ status: string }> {
+  return request(`/connections/accounts/${encodeURIComponent(accountId)}`)
+}
+
+export function disconnectToolkit(toolkit: string): Promise<{ removed: number }> {
+  return request(`/connections/${encodeURIComponent(toolkit)}`, { method: 'DELETE' })
 }

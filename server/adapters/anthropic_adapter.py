@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from anthropic import AsyncAnthropic
 
 from reasoning import anthropic_thinking
@@ -9,8 +10,11 @@ from reasoning import anthropic_thinking
 from .base import (AdapterCapabilities, AdapterTurn, BaseAdapter, ImageInput,
                    Reply, ToolCall, TurnMessage, alternating_turns)
 
-DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_TOKENS = 4096
+_ADAPTIVE_MODEL = re.compile(
+    r"^claude-(?:(?:opus|sonnet|haiku|fable|mythos)-5|opus-4-[678]|sonnet-4-6)(?:-|$)"
+)
 
 
 def _content(prompt: str, images: list[ImageInput] | None):
@@ -36,8 +40,10 @@ class AnthropicAdapter(BaseAdapter):
         self.debug = debug
 
     capabilities = AdapterCapabilities(tool_calls=True,
-                                       supported_models=('claude-opus-4-5', 'claude-sonnet-4-5',
-                                                         'claude-haiku-4-5'))
+                                       supported_models=('claude-opus-5-5', 'claude-sonnet-5-5',
+                                                         'claude-haiku-5-5', 'claude-fable-5-2',
+                                                         'claude-opus-4-6', 'claude-sonnet-4-6',
+                                                         'claude-haiku-4-5-20251001'))
 
     async def run_turn(self, messages: list[TurnMessage], tools: list[dict]) -> AdapterTurn:
         system = '\n'.join(m.content for m in messages if m.role == 'system')
@@ -85,10 +91,15 @@ class AnthropicAdapter(BaseAdapter):
         """Chat-only extended thinking. Agent turns skip it: tool-use replays would need
         the signed thinking blocks, which TurnMessage does not carry."""
         budget = anthropic_thinking(self.reasoning)
+        system = self.chat_system()
+        base = {'system': system} if system else {}
         if not budget:
-            return {'model': self.model, 'max_tokens': MAX_TOKENS}
-        return {'model': self.model, 'max_tokens': MAX_TOKENS + budget,
-                'thinking': {'type': 'enabled', 'budget_tokens': budget}}
+            return {**base, 'model': self.model, 'max_tokens': MAX_TOKENS}
+        kwargs = {**base, 'model': self.model, 'max_tokens': MAX_TOKENS + budget}
+        if _ADAPTIVE_MODEL.match(self.model):
+            return {**kwargs, 'thinking': {'type': 'adaptive'},
+                    'output_config': {'effort': self.reasoning}}
+        return {**kwargs, 'thinking': {'type': 'enabled', 'budget_tokens': budget}}
 
     async def init(self) -> None:
         pass

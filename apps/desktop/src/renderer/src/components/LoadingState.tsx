@@ -32,7 +32,7 @@ export function LoadingState(): React.JSX.Element {
       <span className="shimmer-text text-sm font-medium">Thinking</span>
       <span
         aria-hidden="true"
-        className="font-mono text-xs tabular-nums text-[#6E6D6A] dark:text-[#9E9D9A]"
+        className="font-mono text-xs tabular-nums text-[#71717A] dark:text-muted-foreground"
       >
         {time}
       </span>

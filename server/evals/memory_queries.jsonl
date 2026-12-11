@@ -1,0 +1,30 @@
+{"fixture_version":1,"id":"dog-breed","category":"cross_chat","thread":"new","query":"What breed is my dog Rex?","relevant":["pets-1"],"answer_contains":["golden retriever"]}
+{"fixture_version":1,"id":"dog-vet","category":"cross_chat","thread":"new","query":"Who is Rex's vet?","relevant":["pets-3"],"answer_contains":["Okafor"]}
+{"fixture_version":1,"id":"trip-budget","category":"cross_chat","thread":"new","query":"What was the total budget for the Lisbon trip?","relevant":["lisbon-1"],"answer_contains":["2400"]}
+{"fixture_version":1,"id":"trip-dates","category":"cross_chat","thread":"new","query":"Which dates is my Lisbon trip in May?","relevant":["lisbon-1"],"answer_contains":["14","21"]}
+{"fixture_version":1,"id":"sister-diet","category":"cross_chat","thread":"new","query":"Does Priya eat meat?","relevant":["lisbon-4"],"answer_contains":["vegetarian"]}
+{"fixture_version":1,"id":"half-marathon","category":"cross_chat","thread":"new","query":"When is my half marathon?","relevant":["fit-1"],"answer_contains":["8 March"]}
+{"fixture_version":1,"id":"knee","category":"cross_chat","thread":"new","query":"Any injury I should keep in mind for my running mileage?","relevant":["fit-3"],"answer_contains":["knee"]}
+{"fixture_version":1,"id":"allergy","category":"cross_chat","thread":"new","query":"Suggest a stir fry recipe, remember my allergy.","relevant":["cook-1"],"answer_contains":["peanut"]}
+{"fixture_version":1,"id":"rate","category":"cross_chat","thread":"new","query":"What hourly rate do I charge for freelance work?","relevant":["fin-1"],"answer_contains":["85"]}
+{"fixture_version":1,"id":"laptop","category":"cross_chat","thread":"new","query":"Which laptop did I decide to buy?","relevant":["laptop-1"],"answer_contains":["14-inch"]}
+{"fixture_version":1,"id":"owners","category":"multi","thread":"new","query":"Who owns notarization and the rollback plan for the release?","relevant":["release-3"],"answer_contains":["Marco","Jun"]}
+{"fixture_version":1,"id":"rex-both","category":"multi","thread":"new","query":"Tell me about Rex: his breed and his vet.","relevant":["pets-1","pets-3"],"answer_contains":["golden retriever","Okafor"]}
+{"fixture_version":1,"id":"db-plan","category":"multi","thread":"new","query":"What is the plan and downtime limit for the billing service Postgres migration?","relevant":["db-1","db-2"],"answer_contains":["30 minutes"]}
+{"fixture_version":1,"id":"booking-code","category":"keyword","thread":"new","query":"LX-7731","relevant":["lisbon-3"],"answer_contains":["Casa do Largo"]}
+{"fixture_version":1,"id":"error-code","category":"keyword","thread":"new","query":"What causes ERR_TZ_1292?","relevant":["db-3"],"answer_contains":["datetime"]}
+{"fixture_version":1,"id":"invoice","category":"keyword","thread":"new","query":"Has INV-2041 been paid?","relevant":["fin-2"],"answer_contains":["Brightline"]}
+{"fixture_version":1,"id":"cutover-latest","category":"updated","thread":"new","query":"When is the Atlas 2.0 release cutover?","relevant":["release-4"],"superseded":["release-1"],"answer_contains":["10 December"]}
+{"fixture_version":1,"id":"trip-followup-budget","category":"followup","thread":"followup-trip","query":"and the budget?","relevant":["lisbon-1"],"answer_contains":["2400"]}
+{"fixture_version":1,"id":"trip-followup-hotel","category":"followup","thread":"followup-trip","query":"where are we staying?","relevant":["lisbon-3"],"answer_contains":["Casa do Largo"]}
+{"fixture_version":1,"id":"db-followup-error","category":"followup","thread":"followup-db","query":"what was the error again?","relevant":["db-3"],"answer_contains":["ERR_TZ_1292"]}
+{"fixture_version":1,"id":"db-followup-window","category":"followup","thread":"followup-db","query":"and the downtime?","relevant":["db-1"],"answer_contains":["30 minutes"]}
+{"fixture_version":1,"id":"para-pup","category":"paraphrase","thread":"new","query":"What kind of pup do I have?","relevant":["pets-1"],"answer_contains":["golden retriever"]}
+{"fixture_version":1,"id":"para-spend","category":"paraphrase","thread":"new","query":"How much money can my sibling and I spend in Portugal?","relevant":["lisbon-1"],"answer_contains":["2400"]}
+{"fixture_version":1,"id":"para-code-tool","category":"paraphrase","thread":"new","query":"Which text editor am I using these days?","relevant":["editor-1"],"answer_contains":["Helix"]}
+{"fixture_version":1,"id":"para-friday","category":"paraphrase","thread":"new","query":"What do we usually cook at the end of the week?","relevant":["cook-3"],"answer_contains":["risotto"]}
+{"fixture_version":1,"id":"para-unpaid","category":"paraphrase","thread":"new","query":"Which client hasn't settled their bill yet?","relevant":["fin-2"],"answer_contains":["Brightline"]}
+{"fixture_version":1,"id":"neg-cat","category":"negative","thread":"new","query":"What is my cat's name?","relevant":[],"answer_contains":[]}
+{"fixture_version":1,"id":"neg-flight","category":"negative","thread":"new","query":"Which airline did I book for Tokyo?","relevant":[],"answer_contains":[]}
+{"fixture_version":1,"id":"neg-blood","category":"negative","thread":"new","query":"What's my blood type?","relevant":[],"answer_contains":[]}
+{"fixture_version":1,"id":"neg-mortgage","category":"negative","thread":"new","query":"What interest rate did I get on my mortgage?","relevant":[],"answer_contains":[]}

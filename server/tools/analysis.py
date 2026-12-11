@@ -80,3 +80,48 @@ async def compare_sources(context: ToolContext, params: CompareSourcesInput) -> 
     return ToolResult(summary=f'{len(excerpts)} source excerpts to review',
                       data={'question': params.question, 'sources': excerpts},
                       source_ids=params.source_ids, untrusted=True)
+
+
+class NowInput(BaseModel):
+    timezone: str | None = Field(default=None, max_length=64,
+                                 description='IANA zone such as Europe/Lisbon; default is local time')
+
+
+async def current_datetime(context: ToolContext, params: NowInput) -> ToolResult:
+    """Today's date and time: small local models have no reliable sense of the date."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        now = datetime.now(ZoneInfo(params.timezone)) if params.timezone else datetime.now().astimezone()
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('unknown timezone')
+    return ToolResult(summary=now.strftime('%A %d %B %Y, %H:%M %Z').strip(),
+                      data={'iso': now.isoformat(timespec='seconds'), 'weekday': now.strftime('%A'),
+                            'timezone': str(now.tzinfo)})
+
+
+class DateMathInput(BaseModel):
+    start: str = Field(min_length=10, max_length=10, description='YYYY-MM-DD')
+    end: str | None = Field(default=None, min_length=10, max_length=10,
+                            description='YYYY-MM-DD; give this to count days between dates')
+    add_days: int | None = Field(default=None, ge=-36500, le=36500)
+
+    @model_validator(mode='after')
+    def one_operation(self):
+        if (self.end is None) == (self.add_days is None):
+            raise ValueError('give either end or add_days')
+        return self
+
+
+async def date_math(context: ToolContext, params: DateMathInput) -> ToolResult:
+    from datetime import date, timedelta
+    try:
+        start = date.fromisoformat(params.start)
+        if params.end is not None:
+            days = (date.fromisoformat(params.end) - start).days
+            return ToolResult(summary=f'{days} days from {start} to {params.end}', data={'days': days})
+    except ValueError:
+        raise ValueError('dates must be YYYY-MM-DD')
+    result = start + timedelta(days=params.add_days)
+    return ToolResult(summary=f'{start} {params.add_days:+d} days = {result} ({result.strftime("%A")})',
+                      data={'date': result.isoformat(), 'weekday': result.strftime('%A')})

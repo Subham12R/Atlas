@@ -183,13 +183,25 @@ class CitationTests(unittest.TestCase):
 
 class StatusEndpointTests(unittest.TestCase):
     def test_status_reports_model_state_and_pending_chunks(self):
+        import os
+        import factory
         store = MemoryStore(connect(':memory:', 24, 'test'))
+        store.add_message('t1', 'user', 'remember this note', 'fake', chunks=[('remember this note', None)])
         Documents(store.con).ingest_document('a.md', 'Some text.')
-        with patch.object(api, 'API_TOKEN', TOKEN), patch.object(api, 'get_store', return_value=store), \
+        with patch.dict(os.environ, {'ATLAS_LOAD_EMBEDDINGS': '0'}), \
+                patch.object(api, 'API_TOKEN', TOKEN), \
+                patch.object(api, 'get_store', return_value=store), \
+                patch.object(api, 'embedder_status', return_value={'state': 'idle', 'model': 'test', 'dim': 24, 'detail': ''}), \
                 TestClient(api.app) as client:
             status = client.get('/memory/status', headers={'Authorization': 'Bearer ' + TOKEN}).json()
+        store.con.close()
         self.assertEqual(status['state'], 'idle')
         self.assertEqual(status['pending_document_chunks'], 1)
+        self.assertEqual(status['pending_chunks'], 1)
+        self.assertEqual(factory._default_embed_dim('google/embeddinggemma-2'), 768)
+        self.assertEqual(factory._default_embed_dim('BAAI/bge-small-en-v1.5'), 384)
+        with patch.dict(os.environ, {'BRAIN_EMBED_MODEL': 'google/embeddinggemma-2  # comment'}):
+            self.assertEqual(factory._clean_env('BRAIN_EMBED_MODEL'), 'google/embeddinggemma-2')
 
 
 if __name__ == '__main__':

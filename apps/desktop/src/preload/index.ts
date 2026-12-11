@@ -23,6 +23,9 @@ export interface RegisterProfile {
 const api = {
   exportPdf: (html: string): Promise<{ ok: boolean; path?: string; canceled?: boolean }> =>
     ipcRenderer.invoke('export-pdf', html),
+  renderPdf: (html: string): Promise<Uint8Array> => ipcRenderer.invoke('docs:render-pdf', html),
+  savePdf: (bytes: Uint8Array, name: string): Promise<{ ok: boolean; path?: string; canceled?: boolean }> =>
+    ipcRenderer.invoke('docs:save-pdf', bytes, name),
   chooseDocumentDestination: (draftId: string, filename: string): Promise<
     { canceled: true } | { canceled: false; token: string; path: string; exists: boolean }
   > => ipcRenderer.invoke('choose-document-destination', draftId, filename),

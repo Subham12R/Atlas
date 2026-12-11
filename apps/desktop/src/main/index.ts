@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, session, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
 import { existsSync } from 'fs'
 import { basename, join } from 'path'
@@ -547,6 +547,53 @@ async function exportHtmlToPdf(html: string): Promise<ExportPdfResult> {
   }
 }
 
+// Document studio: render the LLM-written article to PDF bytes for the in-app viewer.
+// The page is untrusted model output, so it renders with scripts off, in its own session
+// that refuses every request except the temp file itself.
+const PDF_PARTITION = 'atlas-doc-render'
+let pdfSessionReady = false
+
+async function renderHtmlToPdf(html: string): Promise<Uint8Array> {
+  if (typeof html !== 'string' || html.length > 2_000_000) throw new Error('Document is too large to render.')
+  const tempHtmlPath = join(tmpdir(), `atlas-doc-${randomUUID()}.html`)
+  await writeFile(tempHtmlPath, html, 'utf-8')
+  const pdfSession = session.fromPartition(PDF_PARTITION)
+  if (!pdfSessionReady) {
+    pdfSession.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: !details.url.startsWith('file://') || !details.url.includes('atlas-doc-') })
+    })
+    pdfSessionReady = true
+  }
+  const pdfWindow = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: true, javascript: false, partition: PDF_PARTITION, webSecurity: true }
+  })
+  try {
+    await pdfWindow.loadFile(tempHtmlPath)
+    const buffer = await pdfWindow.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'Letter',
+      margins: { marginType: 'custom', top: 0.6, bottom: 0.6, left: 0.7, right: 0.7 }
+    })
+    return new Uint8Array(buffer)
+  } finally {
+    pdfWindow.destroy()
+    await rm(tempHtmlPath, { force: true })
+  }
+}
+
+async function savePdfBytes(bytes: Uint8Array, name: string): Promise<ExportPdfResult> {
+  const safe = (typeof name === 'string' ? name : 'document').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'document'
+  const { canceled, filePath } = await dialog.showSaveDialog({
+    title: 'Save document as PDF',
+    defaultPath: `${safe}.pdf`,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }]
+  })
+  if (canceled || !filePath) return { ok: false, canceled: true }
+  await writeFile(filePath, Buffer.from(bytes))
+  return { ok: true, path: filePath }
+}
+
 function createWindow(): void {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
@@ -610,6 +657,15 @@ app.whenReady().then(async () => {
   ipcMain.on('ping', () => console.log('pong'))
 
   ipcMain.handle('export-pdf', (_event, html: string) => exportHtmlToPdf(html))
+  ipcMain.handle('docs:render-pdf', (event, html: unknown) => {
+    assertTrustedMainFrame(event)
+    return renderHtmlToPdf(typeof html === 'string' ? html : '')
+  })
+  ipcMain.handle('docs:save-pdf', (event, bytes: unknown, name: unknown) => {
+    assertTrustedMainFrame(event)
+    if (!(bytes instanceof Uint8Array)) throw new Error('Expected PDF bytes')
+    return savePdfBytes(bytes, typeof name === 'string' ? name : 'document')
+  })
   ipcMain.handle('choose-document-destination', (event, draftId: string, filename: string) => {
     assertTrustedMainFrame(event)
     return chooseDocumentDestination(draftId, filename)

@@ -1,0 +1,147 @@
+{
+  "fixture_version": 1,
+  "description": "Synthetic but realistic memory of one user across many chats. Message ids are the relevance labels used by memory_queries.jsonl. Every name and number is invented.",
+  "threads": [
+    {
+      "id": "pets",
+      "title": "Dog training",
+      "days_ago": 62,
+      "messages": [
+        {"id": "pets-1", "role": "user", "text": "My dog Rex is a two-year-old golden retriever and he pulls hard on the leash during walks."},
+        {"id": "pets-2", "role": "assistant", "text": "For leash pulling, stop walking whenever the leash goes tight and reward Rex when he returns to your side. Short daily sessions of ten minutes work better than one long one."},
+        {"id": "pets-3", "role": "user", "text": "Rex's vet is Dr. Amara Okafor at Northside Animal Clinic, and his next vaccination is due in March."}
+      ]
+    },
+    {
+      "id": "lisbon",
+      "title": "Lisbon trip",
+      "days_ago": 40,
+      "messages": [
+        {"id": "lisbon-1", "role": "user", "text": "I'm planning a trip to Lisbon with my sister Priya from 14 to 21 May. Our total budget is 2400 euros."},
+        {"id": "lisbon-2", "role": "assistant", "text": "With 2400 euros for seven nights, plan roughly 1100 for lodging in Alfama or Baixa, 500 for food, and keep the rest for day trips to Sintra and Cascais."},
+        {"id": "lisbon-3", "role": "user", "text": "We booked the Casa do Largo guesthouse in Alfama, confirmation code LX-7731."},
+        {"id": "lisbon-4", "role": "user", "text": "Priya is vegetarian, so find restaurants that work for her."}
+      ]
+    },
+    {
+      "id": "atlas-release",
+      "title": "Release planning",
+      "days_ago": 30,
+      "messages": [
+        {"id": "release-1", "role": "user", "text": "For the Atlas 2.0 release, the QA freeze is on Friday 4 December and the release cutover is Monday 7 December."},
+        {"id": "release-2", "role": "assistant", "text": "Suggested checklist: tag the release candidate before the QA freeze, run the macOS notarization dry run, and prepare rollback notes before the cutover."},
+        {"id": "release-3", "role": "user", "text": "Marco owns notarization and Jun owns the rollback plan for the release."}
+      ]
+    },
+    {
+      "id": "atlas-release-update",
+      "title": "Release date change",
+      "days_ago": 12,
+      "messages": [
+        {"id": "release-4", "role": "user", "text": "Update: the Atlas 2.0 release cutover moved to Thursday 10 December because notarization slipped."}
+      ]
+    },
+    {
+      "id": "db-migration",
+      "title": "Postgres migration",
+      "days_ago": 25,
+      "messages": [
+        {"id": "db-1", "role": "user", "text": "We are migrating the billing service from MySQL 5.7 to Postgres 16. The cutover window is a Sunday night with at most 30 minutes of downtime."},
+        {"id": "db-2", "role": "assistant", "text": "Use logical replication with pgloader for the initial copy, then dual-write for a week. Validate row counts and checksums per table before switching reads."},
+        {"id": "db-3", "role": "user", "text": "The error we keep hitting during the copy is ERR_TZ_1292: invalid datetime value in the invoices table."}
+      ]
+    },
+    {
+      "id": "fitness",
+      "title": "Running plan",
+      "days_ago": 18,
+      "messages": [
+        {"id": "fit-1", "role": "user", "text": "I'm training for the Riverside half marathon on 8 March. My current easy pace is 6:10 per kilometre."},
+        {"id": "fit-2", "role": "assistant", "text": "A 12-week plan: three easy runs, one tempo run and one long run each week, building the long run from 10 to 19 kilometres."},
+        {"id": "fit-3", "role": "user", "text": "I have a mild knee issue, so keep the weekly mileage increase under ten percent."}
+      ]
+    },
+    {
+      "id": "editor",
+      "title": "Editor setup",
+      "days_ago": 9,
+      "messages": [
+        {"id": "editor-1", "role": "user", "text": "I switched from VS Code to the Helix editor last month and I prefer modal editing now."},
+        {"id": "editor-2", "role": "assistant", "text": "In Helix, select first and then act: use w to select a word and d to delete it. Configure language servers in languages.toml."}
+      ]
+    },
+    {
+      "id": "cooking",
+      "title": "Dinner ideas",
+      "days_ago": 5,
+      "messages": [
+        {"id": "cook-1", "role": "user", "text": "I'm allergic to peanuts, so no satay or peanut oil in any recipe."},
+        {"id": "cook-2", "role": "assistant", "text": "Here is a peanut-free green curry using coconut milk, Thai basil and cashew-free paste."},
+        {"id": "cook-3", "role": "user", "text": "My partner Sam loves mushroom risotto, it's our Friday dinner tradition."}
+      ]
+    },
+    {
+      "id": "finance",
+      "title": "Freelance invoices",
+      "days_ago": 50,
+      "messages": [
+        {"id": "fin-1", "role": "user", "text": "My freelance hourly rate is 85 dollars and I invoice clients on the first of every month."},
+        {"id": "fin-2", "role": "user", "text": "Brightline Studio still owes me for the October invoice, number INV-2041."}
+      ]
+    },
+    {
+      "id": "reading",
+      "title": "Book club",
+      "days_ago": 70,
+      "messages": [
+        {"id": "read-1", "role": "user", "text": "Our book club is reading The Left Hand of Darkness this month and meets on the last Thursday."},
+        {"id": "read-2", "role": "assistant", "text": "Discussion prompts: how does Gethenian ambisexuality shape politics, and what does Genly Ai learn about trust?"}
+      ]
+    },
+    {
+      "id": "laptop",
+      "title": "Laptop choice",
+      "days_ago": 3,
+      "messages": [
+        {"id": "laptop-1", "role": "user", "text": "I decided to buy the 14-inch laptop with 32 GB of RAM instead of the 16-inch, mostly for battery life."},
+        {"id": "laptop-2", "role": "assistant", "text": "Good choice for travel. Consider an external display at your desk to make up for the smaller screen."}
+      ]
+    },
+    {
+      "id": "followup-trip",
+      "title": "Trip follow-up",
+      "days_ago": 1,
+      "messages": [
+        {"id": "fu-trip-1", "role": "user", "text": "Remind me what we planned for the Lisbon trip with Priya."},
+        {"id": "fu-trip-2", "role": "assistant", "text": "You planned a week in Lisbon in May, staying in Alfama."}
+      ]
+    },
+    {
+      "id": "followup-db",
+      "title": "Migration follow-up",
+      "days_ago": 1,
+      "messages": [
+        {"id": "fu-db-1", "role": "user", "text": "Let's get back to the Postgres migration for the billing service."},
+        {"id": "fu-db-2", "role": "assistant", "text": "Sure. Where did you get stuck?"}
+      ]
+    },
+    {
+      "id": "noise",
+      "title": "Small talk",
+      "days_ago": 2,
+      "messages": [
+        {"id": "noise-1", "role": "user", "text": "Thanks, that was helpful!"},
+        {"id": "noise-2", "role": "assistant", "text": "Glad it helped. Anything else you want to look at?"},
+        {"id": "noise-3", "role": "user", "text": "What's a good name for a houseplant?"},
+        {"id": "noise-4", "role": "assistant", "text": "Fern Gully, Leafy McLeafface or Sir Photosynthesis are fun options."}
+      ]
+    }
+  ],
+  "facts": [
+    ["Rex", "is a", "golden retriever", "pets"],
+    ["Rex", "has vet", "Dr. Amara Okafor", "pets"],
+    ["Priya", "is", "vegetarian", "lisbon"],
+    ["Marco", "owns", "notarization", "atlas-release"],
+    ["Sam", "loves", "mushroom risotto", "cooking"]
+  ]
+}

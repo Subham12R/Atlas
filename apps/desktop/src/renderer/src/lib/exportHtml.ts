@@ -89,14 +89,14 @@ export function chatToHtml(title: string, messages: ExportableMessage[]): string
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
 <style>
-  body { font-family: -apple-system, "Segoe UI", sans-serif; color: #1A1A19; margin: 40px; }
+  body { font-family: -apple-system, "Segoe UI", sans-serif; color: #18181B; margin: 40px; }
   h1.title { font-size: 20px; margin-bottom: 24px; }
   .msg { margin-bottom: 20px; }
-  .msg .meta { font-size: 11px; color: #6E6D6A; margin-bottom: 4px; }
+  .msg .meta { font-size: 11px; color: #71717A; margin-bottom: 4px; }
   .msg.user .content { font-weight: 500; }
   .content p { margin: 6px 0; line-height: 1.5; font-size: 13px; }
   .content h1, .content h2, .content h3, .content h4, .content h5, .content h6 { margin: 16px 0 8px; }
-  .content pre { background: #F1EFEA; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 11px; }
+  .content pre { background: #F4F4F5; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 11px; }
   .content code { font-family: "SF Mono", Consolas, monospace; }
   .content ul { padding-left: 20px; }
 </style>

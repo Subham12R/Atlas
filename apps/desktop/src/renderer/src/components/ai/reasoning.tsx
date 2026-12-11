@@ -129,7 +129,7 @@ export const ReasoningTrigger = memo(
     return (
       <CollapsibleTrigger
         className={cn(
-          'flex w-full items-center gap-2 rounded-lg px-2 py-1 text-[11px] font-medium text-[#6E6D6A] dark:text-[#9E9D9A] transition-colors hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] cursor-pointer',
+          'flex w-full items-center gap-2 rounded-lg px-2 py-1 text-[11px] font-medium text-[#71717A] dark:text-muted-foreground transition-colors hover:bg-[#F4F4F5] dark:hover:bg-muted hover:text-[#27272A] dark:hover:text-foreground cursor-pointer',
           className
         )}
         {...props}
@@ -155,7 +155,7 @@ export type ReasoningContentProps = ComponentProps<typeof CollapsibleContent> & 
 export const ReasoningContent = memo(({ className, children, ...props }: ReasoningContentProps) => (
   <CollapsibleContent
     className={cn(
-      'mt-1 rounded-lg border border-[#E5E3DF] dark:border-[#2C2C2A] px-3 py-2 text-[11px] leading-relaxed text-[#6E6D6A] dark:text-[#9E9D9A] whitespace-pre-wrap',
+      'mt-1 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] px-3 py-2 text-[11px] leading-relaxed text-[#71717A] dark:text-muted-foreground whitespace-pre-wrap',
       'data-[state=closed]:animate-out data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
       className
     )}

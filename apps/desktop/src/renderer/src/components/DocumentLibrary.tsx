@@ -1,7 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { HugeiconsIcon } from '@hugeicons/react'
-import { Delete02Icon, File01Icon, Search01Icon, Upload01Icon } from '@hugeicons/core-free-icons'
-import { RichButton } from '@/components/rich-button'
+import { RuneIcon } from '@/components/ui/rune-icon'
 import { cn } from '@/lib/utils'
 import {
   deleteDocument,
@@ -163,21 +161,20 @@ export default function DocumentLibrary(): React.JSX.Element {
   }
 
   return (
-    <section aria-labelledby="documents-heading" className="space-y-3">
-      <div className="flex items-end justify-between gap-4">
+    <section aria-labelledby="documents-heading" className="mx-auto max-w-4xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <h2
             id="documents-heading"
-            className="text-sm font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]"
+            className="text-base font-semibold tracking-tight text-foreground"
           >
             Selected documents
           </h2>
-          <p className="text-xs text-[#6E6D6A] dark:text-[#9E9D9A]">
-            PDF (up to 25 MiB) or .txt/.md files (up to 1 MiB of text). Removing an index never
-            deletes your file.
+          <p className="text-xs text-[#71717A] dark:text-muted-foreground">
+            PDF up to 25 MiB · Markdown or text up to 1 MiB
           </p>
         </div>
-        {/* Native file input kept for keyboard/AT; the rich label is the visible control. */}
+        {/* The label mirrors keyboard focus on the native file input. */}
         <input
           id="document-file"
           type="file"
@@ -189,20 +186,13 @@ export default function DocumentLibrary(): React.JSX.Element {
           }}
           className="peer sr-only"
         />
-        <RichButton
-          asChild
-          color="soft"
-          size="sm"
-          className={cn(
-            'shrink-0 text-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring',
-            busy && 'pointer-events-none opacity-50'
-          )}
-        >
-          <label htmlFor="document-file" aria-disabled={busy || undefined}>
-            <HugeiconsIcon icon={Upload01Icon} size={14} />
-            {busy ? 'Indexing…' : 'Select a document'}
-          </label>
-        </RichButton>
+        <label htmlFor="document-file" aria-disabled={busy || undefined}
+          className={cn('inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-ring',
+            busy && 'pointer-events-none opacity-50')}>
+          <RuneIcon name="filePlus" size={15} />
+          {busy ? 'Indexing…' : 'Select a document'}
+        </label>
+
       </div>
 
       {error && (
@@ -210,55 +200,42 @@ export default function DocumentLibrary(): React.JSX.Element {
           {error}
         </p>
       )}
-      <p aria-live="polite" className="text-xs text-[#6E6D6A] empty:hidden dark:text-[#9E9D9A]">
+      <p aria-live="polite" className="text-xs text-[#71717A] empty:hidden dark:text-muted-foreground">
         {status}
       </p>
 
       {documents.length > 0 ? (
-        <ul className="divide-y divide-[#E5E3DF] overflow-hidden rounded-xl border border-[#E5E3DF] dark:divide-[#2C2C2A] dark:border-[#2C2C2A]">
+        <ul className="space-y-1">
           {documents.map((document) => (
-            <li key={document.source_id} className="flex items-center gap-3 px-3 py-2">
-              <HugeiconsIcon
-                icon={File01Icon}
-                size={15}
-                className="shrink-0 text-[#6E6D6A] dark:text-[#9E9D9A]"
-              />
-              <span className="min-w-0 flex-1 truncate text-sm text-[#2E2E2D] dark:text-[#EAE8E3]">
+            <li key={document.source_id} className="group flex min-h-12 items-center gap-3 rounded-xl bg-secondary/50 px-3 py-2">
+              <RuneIcon name="glassFile" size={25} />
+              <span className="min-w-0 flex-1 truncate text-sm text-[#27272A] dark:text-foreground">
                 {document.name}
               </span>
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#9E9D9A]">
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#A1A1AA]">
                 {(document.byte_size / 1024).toFixed(1)} KB
               </span>
-              <RichButton
-                type="button"
-                color="soft"
-                size="sm"
-                onClick={() => void remove(document)}
-                aria-label={`Remove index for ${document.name}`}
-                className="h-7 shrink-0 px-2.5 text-xs text-red-600 dark:text-red-400"
-              >
-                <HugeiconsIcon icon={Delete02Icon} size={13} />
-                Remove
-              </RichButton>
+              <button type="button" onClick={() => void remove(document)}
+                aria-label={`Remove index for ${document.name}`} title="Remove from index. Your file stays on disk."
+                className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-500 focus-visible:ring-2 focus-visible:ring-ring">
+                <RuneIcon name="trash" size={15} />
+              </button>
+
             </li>
           ))}
         </ul>
       ) : (
-        <p className="rounded-xl border border-dashed border-[#E5E3DF] px-3 py-4 text-center text-xs text-[#9E9D9A] dark:border-[#2C2C2A]">
-          No documents indexed yet.
+        <p className="flex items-center justify-center gap-2 rounded-xl bg-secondary/50 px-3 py-6 text-sm text-muted-foreground">
+          <RuneIcon name="glassFolder" size={22} /> No documents indexed yet.
         </p>
       )}
 
-      <form onSubmit={(event) => void search(event)} className="space-y-1.5">
+      <form onSubmit={(event) => void search(event)} className="space-y-2">
         <label htmlFor="document-search" className="sr-only">
           Search documents
         </label>
-        <div className="flex h-10 items-center gap-2 rounded-xl bg-[#F1EFEA] pl-3 pr-1 dark:bg-[#2C2C2A]">
-          <HugeiconsIcon
-            icon={Search01Icon}
-            size={16}
-            className="shrink-0 text-[#6E6D6A] dark:text-[#9E9D9A]"
-          />
+        <div className="flex h-10 items-center gap-2 rounded-xl bg-secondary/70 pl-3 pr-1.5 focus-within:ring-1 focus-within:ring-ring">
+          <RuneIcon name="glassSearch" size={19} />
           <input
             id="document-search"
             type="search"
@@ -266,18 +243,19 @@ export default function DocumentLibrary(): React.JSX.Element {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search indexed text…"
-            className="min-w-0 flex-1 bg-transparent text-sm text-[#2E2E2D] outline-none placeholder:text-[#9E9D9A] dark:text-[#EAE8E3]"
+            className="min-w-0 flex-1 bg-transparent text-sm text-[#27272A] outline-none placeholder:text-[#A1A1AA] dark:text-foreground"
           />
-          <RichButton type="submit" size="sm" className="h-8 shrink-0 px-3 text-xs">
-            Search documents
-          </RichButton>
+          <button type="submit" aria-label="Search documents" disabled={!query.trim()}
+            className="h-7 rounded-lg bg-background px-3 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-45">
+            Search
+          </button>
+
         </div>
-        <p className="px-1 text-[11px] text-[#9E9D9A]">
-          This box finds exact words. In chat, Atlas also finds passages by meaning and through
-          the names they mention, and cites them as [D1], [D2] with the file and page.
+        <p className="px-1 text-[11px] text-[#A1A1AA]">
+          Search by keyword here. In chat, ask about a passage to see its file and page.
         </p>
         {semanticStatus(memoryStatus) && (
-          <p role="status" className="px-1 text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]">
+          <p role="status" className="px-1 text-[11px] text-[#71717A] dark:text-muted-foreground">
             {semanticStatus(memoryStatus)}
           </p>
         )}
@@ -288,17 +266,17 @@ export default function DocumentLibrary(): React.JSX.Element {
           {results.map((hit) => (
             <li
               key={hit.chunk_id}
-              className="overflow-hidden rounded-xl border border-[#E5E3DF] dark:border-[#2C2C2A]"
+              className="overflow-hidden rounded-xl bg-secondary/50 p-1"
             >
-              <div className="flex items-center gap-2 border-b border-[#E5E3DF] px-3 py-1.5 dark:border-[#2C2C2A]">
-                <span className="min-w-0 truncate text-xs font-medium text-[#2E2E2D] dark:text-[#EAE8E3]">
+              <div className="flex items-center gap-2 px-3 py-1.5">
+                <span className="min-w-0 truncate text-xs font-medium text-[#27272A] dark:text-foreground">
                   {hit.name} · chunk {hit.chunk_id}
                 </span>
-                <span className="ml-auto shrink-0 font-mono text-[10.5px] tabular-nums text-[#9E9D9A]">
+                <span className="ml-auto shrink-0 font-mono text-[10.5px] tabular-nums text-[#A1A1AA]">
                   {hit.source_id.slice(0, 8)} · {hit.score.toFixed(3)}
                 </span>
               </div>
-              <p className="line-clamp-3 px-3 py-2 text-xs leading-relaxed text-[#6E6D6A] dark:text-[#9E9D9A]">
+              <p className="line-clamp-3 px-3 py-2 text-xs leading-relaxed text-[#71717A] dark:text-muted-foreground">
                 {hit.text}
               </p>
             </li>

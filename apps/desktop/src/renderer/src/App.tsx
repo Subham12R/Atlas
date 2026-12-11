@@ -50,18 +50,18 @@ function App(): React.JSX.Element {
       <HashRouter>
         <div
           className={cn(
-            'relative flex flex-col h-screen w-full bg-[#FAF9F6] text-[#2E2E2D] dark:text-white transition-colors duration-200 overflow-hidden',
-            showOnboarding ? 'dark:bg-[#171717]' : 'dark:bg-[#212121]'
+            'relative flex flex-col h-screen w-full bg-[#FFFFFF] text-[#27272A] dark:text-white transition-colors duration-200 overflow-hidden',
+            showOnboarding ? 'dark:bg-background' : 'dark:bg-chrome'
           )}
         >
-          <TitleBar transparent={showOnboarding} />
+          {(locked !== false || !profile || showOnboarding) && <TitleBar transparent={showOnboarding} />}
           <div className="flex-1 overflow-hidden relative flex flex-col">
             {locked === null || profile === null ? null : locked ? (
               <LockScreen onUnlock={() => setLocked(false)} />
             ) : showOnboarding ? null : (
               <Routes>
                 <Route path="/" element={<Home />} />
-                <Route path="/about" element={<About />} />
+                <Route path="/about" element={<><TitleBar /><About /></>} />
               </Routes>
             )}
           </div>

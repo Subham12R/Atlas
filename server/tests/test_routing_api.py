@@ -38,7 +38,7 @@ class RoutingApiTests(unittest.TestCase):
              TestClient(api.app) as client:
             headers = {'Authorization': 'Bearer ' + 'a' * 64}
             request = {'prompt': 'Fix this function', 'mode': 'auto'}
-            for provider, model in (('openai', 'gpt-4o'), ('anthropic', 'claude-sonnet-4-5'),
+            for provider, model in (('openai', 'gpt-4o'), ('anthropic', 'claude-sonnet-5-5'),
                                     ('gemini', 'gemini-2.5-flash'), ('openrouter', 'openai/gpt-4o')):
                 with self.subTest(provider=provider):
                     selected = client.post('/routing/turn', json={**request, 'preference': {
@@ -46,6 +46,13 @@ class RoutingApiTests(unittest.TestCase):
                     self.assertEqual((selected.json()['state'], selected.json()['mode'],
                                       selected.json()['provider'], selected.json()['model']),
                                      ('ready', 'coding', provider, model))
+            for provider, model in (('anthropic', 'claude-sonnet-5-5'), ('gemini', 'gemini-3.8-flash')):
+                with self.subTest(explicit=(provider, model)):
+                    selected = client.post('/routing/turn', json={**request, 'preference': {
+                        'provider': provider, 'model': model}}, headers=headers)
+                    self.assertEqual((selected.json()['state'], selected.json()['provider'],
+                                      selected.json()['model']),
+                                     ('ready', provider, model))
             unselected = client.post('/routing/turn', json=request, headers=headers)
             self.assertEqual(unselected.json()['state'], 'no_eligible_model')
             with patch.object(api.credentials_store, 'get_value', return_value=''):
@@ -144,3 +151,37 @@ class RoutingApiTests(unittest.TestCase):
             result = client.post('/routing/turn', json={'prompt': 'hello'},
                                  headers={'Authorization': 'Bearer ' + 'a' * 64})
             self.assertEqual(result.json()['state'], 'no_eligible_model')
+
+    def test_auto_tool_routing_and_permission_levels(self):
+        import auto_route
+        from policy import ExecutionMode, ExecutionPolicy, ModelCandidate
+
+        candidates = [
+            ModelCandidate('anthropic', 'claude-sonnet-5-5',
+                           frozenset({'research', 'coding', 'documentation', 'tools'}), False)
+        ]
+        policy = ExecutionPolicy(allow_cloud=True)
+
+        apps_route = auto_route.route_turn(
+            'Check my gmail for updates', ExecutionMode.AUTO, 'chat',
+            candidates, policy, None, 'medium', search_key=True, apps_configured=True
+        )
+        self.assertEqual(apps_route['tool'], 'safeTools')
+        self.assertEqual(apps_route['tool_permission']['scope'], 'apps')
+        self.assertEqual(apps_route['tool_permission']['level'], 'ask')
+
+        deep_route = auto_route.route_turn(
+            'Run deep research on React 19 caching', ExecutionMode.AUTO, 'chat',
+            candidates, policy, None, 'medium', search_key=True, apps_configured=False
+        )
+        self.assertEqual(deep_route['tool'], 'deepResearch')
+        self.assertEqual(deep_route['tool_permission']['scope'], 'deep_research')
+        self.assertEqual(deep_route['tool_permission']['level'], 'ask')
+
+        local_route = auto_route.route_turn(
+            'Calculate 128 * 45', ExecutionMode.AUTO, 'chat',
+            candidates, policy, None, 'medium', search_key=False, apps_configured=False
+        )
+        self.assertEqual(local_route['tool'], 'safeTools')
+        self.assertEqual(local_route['tool_permission']['scope'], 'local_tools')
+        self.assertEqual(local_route['tool_permission']['level'], 'auto')

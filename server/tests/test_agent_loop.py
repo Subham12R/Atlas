@@ -65,6 +65,21 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(adapter.messages[1][-1].content)
         self.assertEqual(payload, {'summary': 'ok', 'data': {'result': 'q'}, 'untrusted': False})
 
+    async def test_app_read_requires_only_explicit_evidence(self):
+        for fetched in (False, True):
+            async def read(ctx, params):
+                return ToolResult(summary='ok', data={}, source_ids=['D1'] if fetched else [])
+            registry = ToolRegistry([ToolSpec(name='app_read', input_model=Input, handler=read)])
+            context = self.context()
+            context.allowed_tools = frozenset({'app_read'})
+            context.sources['D1'] = {'filename': 'Notes', 'section': 'Intro'}
+            adapter = FakeAdapter([AdapterTurn('', (ToolCall('mail', 'app_read', '{"query":"recent"}'),)),
+                                   AdapterTurn('Here are your messages.')])
+            events = []
+            with patch('agents.runner.default_registry', return_value=registry):
+                await run_tool_loop(adapter, 'Read my mail', context, events.append)
+            self.assertEqual(any(event.get('tool') == 'citation_check' for event in events), fetched)
+
     async def test_native_model_can_choose_bounded_calculator(self):
         adapter = FakeAdapter([AdapterTurn('', (ToolCall('calc1', 'calculator',
                                  '{"expression":"0.1+0.2"}'),)), AdapterTurn('0.3')])
@@ -253,7 +268,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         class Brain:
             adapter = Writer()
             thread_id = 'thread'
-            def prepare_agent_turn(self, prompt): return '', object()
+            async def prepare_agent_turn(self, prompt): return '', object()
             async def finish_agent_turn(self, prompt, answer, recall, metadata, web_sourced=False):
                 self.metadata = metadata
         brain = Brain()
@@ -297,7 +312,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 return AdapterTurn('done')
         class Brain:
             def __init__(self): self.adapter = Writer(); self.thread_id = 'thread'
-            def prepare_agent_turn(self, prompt): return 'private recall', None
+            async def prepare_agent_turn(self, prompt): return 'private recall', None
             async def finish_agent_turn(self, *args, **kwargs): pass
         cases = [
             (AgentTurnRequest(prompt='question', mode='tools'), Brain()),

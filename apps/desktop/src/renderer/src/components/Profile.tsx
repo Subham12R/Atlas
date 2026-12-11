@@ -1,375 +1,48 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { Fragment, useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { RuneIcon, type RuneIconName } from '@/components/ui/rune-icon'
+import { spring } from '@/lib/motion'
+import ModelsPage from './models/ModelsPage'
+import ProvidersPage, { CustomEndpointSettings, FreeSearchControl, LocalRuntimeControl } from './settings/ProvidersPage'
+import { GradientAvatar } from '@/components/ui/gradient-avatar'
+import { SettingsRow, SettingsSection } from './settings/SettingsLayout'
+import ConnectionsSettings from './ConnectionsSettings'
 import { HugeiconsIcon } from '@hugeicons/react'
-import {
-  Cancel01Icon,
-  UserIcon,
-  LockIcon,
-  Settings01Icon,
-  ArrowDown,
-  Alert01Icon
-} from '@hugeicons/core-free-icons'
+import { LockIcon } from '@hugeicons/core-free-icons'
 import { SunIcon, MoonIcon, MonitorIcon } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { cn } from '@/lib/utils'
 import { RichButton } from '@/components/rich-button'
-import type { LocalRuntimeStatus } from '../../../shared/localRuntime'
 import type { UpdateResult } from '../../../shared/update'
-import {
-  ApiError,
-  deleteProviderSettings,
-  deleteSearchSettings,
-  deleteVoiceSettings,
-  getLocalModels,
-  getProviderSettings,
-  getSearchSettings,
-  friendlyErrorMessage,
-  installFreeSearch,
-  setSearchProvider,
-  type SearchSettings,
-  getVoiceSettings,
-  resetAccount,
-  setProviderSettings,
-  setSearchSettings,
-  setVoiceSettings,
-  testProviderConnection,
-  type ProviderSettings,
-  type ProviderSettingsMap
-} from '@/lib/api'
+import { ApiError, resetAccount } from '@/lib/api'
 
-const KEY_PROVIDERS = [
-  { id: 'openai', name: 'OpenAI', hint: 'From platform.openai.com -> API keys' },
-  { id: 'anthropic', name: 'Anthropic', hint: 'From console.anthropic.com -> API keys' },
-  { id: 'gemini', name: 'Gemini', hint: 'From aistudio.google.com -> Get API key' },
-  { id: 'openrouter', name: 'OpenRouter', hint: 'From openrouter.ai -> Keys' }
+export { CustomEndpointSettings, FreeSearchControl, LocalRuntimeControl }
+
+export type SettingsPage =
+  | 'account' | 'appearance' | 'personalization' | 'privacy'
+  | 'models' | 'providers' | 'connections' | 'updates'
+
+const SETTINGS_SECTIONS: {
+  id: SettingsPage
+  label: string
+  blurb: string
+  keywords: string
+  group: number
+  icon: RuneIconName
+}[] = [
+  { id: 'account', label: 'Account', blurb: 'Your name, photo and account data.', keywords: 'profile name avatar photo delete', group: 0, icon: 'glassPerson' },
+  { id: 'appearance', label: 'Appearance', blurb: 'Light, dark or follow the system.', keywords: 'theme dark light', group: 1, icon: 'glassSunrise' },
+  { id: 'personalization', label: 'Personalization', blurb: 'What Atlas knows about you and how it answers.', keywords: 'memory instructions style tone', group: 1, icon: 'glassSparkle' },
+  { id: 'privacy', label: 'Privacy & security', blurb: 'Lock Atlas with a password.', keywords: 'password lock security', group: 1, icon: 'glassShield' },
+  { id: 'models', label: 'Models', blurb: 'Download, launch, stop and tune local models.', keywords: 'ollama mlx hugging face download gguf local llm customise context temperature', group: 2, icon: 'glassServer' },
+  { id: 'providers', label: 'Providers', blurb: 'API keys for cloud models, search and voice.', keywords: 'openai anthropic gemini openrouter api key endpoint search tavily voice groq local server', group: 2, icon: 'glassCloud' },
+  { id: 'connections', label: 'Connections', blurb: 'Let Atlas read your apps through Composio.', keywords: 'composio gmail slack notion github calendar drive apps mcp', group: 2, icon: 'glassLink' },
+  { id: 'updates', label: 'About', blurb: 'Atlas version and updates.', keywords: 'version update about', group: 3, icon: 'glassInfo' }
 ]
-
-type LocalRuntime = 'ollama' | 'lmstudio' | 'vllm' | 'local'
-
-const LOCAL_RUNTIME_PRESETS: Record<LocalRuntime, { label: string; baseUrl: string }> = {
-  ollama: { label: 'Ollama', baseUrl: 'http://localhost:11434/v1' },
-  lmstudio: { label: 'LM Studio', baseUrl: 'http://localhost:1234/v1' },
-  vllm: { label: 'vLLM', baseUrl: 'http://localhost:8000/v1' },
-  local: { label: 'Custom OpenAI-compatible server', baseUrl: '' }
-}
-
-export function LocalRuntimeControl(): React.JSX.Element {
-  const [runtimeStatus, setRuntimeStatus] = useState<LocalRuntimeStatus | null>(null)
-  const [operation, setOperation] = useState<'start' | 'stop' | null>(null)
-
-  useEffect(() => {
-    let active = true
-    window.api.getLocalRuntimeStatus('ollama').then(
-      (status) => {
-        if (active) setRuntimeStatus(status)
-      },
-      (error: unknown) => {
-        if (active) {
-          setRuntimeStatus({
-            runtimeId: 'ollama',
-            state: 'failed',
-            managed: false,
-            supported: false,
-            message: error instanceof Error ? error.message : 'Could not check Ollama status.'
-          })
-        }
-      }
-    )
-    return () => {
-      active = false
-    }
-  }, [])
-
-  const run = async (nextOperation: 'start' | 'stop'): Promise<void> => {
-    setOperation(nextOperation)
-    setRuntimeStatus((current) =>
-      current
-        ? {
-            ...current,
-            state: nextOperation === 'start' ? 'starting' : current.state,
-            message: nextOperation === 'start' ? 'Starting Ollama…' : 'Stopping Ollama…'
-          }
-        : current
-    )
-    try {
-      const status =
-        nextOperation === 'start'
-          ? await window.api.startLocalRuntime('ollama')
-          : await window.api.stopLocalRuntime('ollama')
-      setRuntimeStatus(status)
-    } catch (error) {
-      setRuntimeStatus((current) =>
-        current
-          ? {
-              ...current,
-              state: 'failed',
-              managed: nextOperation === 'stop' ? current.managed : false,
-              message: error instanceof Error ? error.message : 'Ollama operation failed.'
-            }
-          : current
-      )
-    } finally {
-      setOperation(null)
-    }
-  }
-
-  const managed = runtimeStatus?.managed === true
-  const disabled =
-    !runtimeStatus ||
-    !runtimeStatus.supported ||
-    operation !== null ||
-    (runtimeStatus.state === 'ready' && !runtimeStatus.managed)
-  const label = !runtimeStatus
-    ? 'Checking Ollama…'
-    : !runtimeStatus.supported
-      ? 'Runtime management unavailable'
-      : operation === 'start'
-        ? 'Starting Ollama…'
-        : operation === 'stop'
-          ? 'Stopping Ollama…'
-          : managed
-            ? 'Stop Ollama'
-            : runtimeStatus.state === 'ready'
-              ? 'Ollama is already running'
-              : 'Start Ollama'
-
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E3DF] dark:border-[#2C2C2A] px-3 py-2">
-      <p
-        aria-live="polite"
-        aria-atomic="true"
-        className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]"
-      >
-        {runtimeStatus?.message ?? 'Checking whether Ollama is available.'}
-      </p>
-      <RichButton
-        type="button"
-        disabled={disabled}
-        onClick={() => void run(managed ? 'stop' : 'start')}
-        color={managed ? 'soft' : 'default'}
-        size="sm"
-        className="shrink-0 text-xs font-semibold"
-      >
-        {label}
-      </RichButton>
-    </div>
-  )
-}
-
-/** Any hosted OpenAI-compatible API (Together, Groq, DeepSeek, Fireworks, a gateway,
- * or a model server on another machine). Shown in the model picker as a cloud model. */
-export function CustomEndpointSettings({
-  settings,
-  onChanged
-}: {
-  settings: ProviderSettings | undefined
-  onChanged: () => void
-}): React.JSX.Element {
-  const [baseUrl, setBaseUrl] = useState('')
-  const [model, setModel] = useState('')
-  const [apiKey, setApiKey] = useState('')
-  const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null)
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
-  const configured = !!settings?.configured
-
-  useEffect(() => {
-    setBaseUrl(settings?.base_url || '')
-    setModel(settings?.model || '')
-  }, [settings?.base_url, settings?.model])
-
-  const run = async (kind: 'save' | 'test' | 'remove', action: () => Promise<string>): Promise<void> => {
-    setBusy(kind)
-    setResult(null)
-    try {
-      setResult({ ok: true, message: await action() })
-    } catch (err) {
-      setResult({ ok: false, message: friendlyErrorMessage(err, 'Could not reach that endpoint.') })
-    } finally {
-      setBusy(null)
-      onChanged()
-    }
-  }
-
-  const save = (): Promise<void> =>
-    run('save', async () => {
-      await setProviderSettings('custom', {
-        base_url: baseUrl.trim(),
-        model: model.trim(),
-        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {})
-      })
-      setApiKey('')
-      return 'Saved. It now appears in the model picker.'
-    })
-
-  const inputClass =
-    'flex-1 min-w-0 h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]'
-
-  return (
-    <div className="space-y-2 w-full">
-      <h3 className="text-xs font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
-        Custom cloud endpoint
-      </h3>
-      <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
-        Use any hosted OpenAI-compatible API, such as Together, Groq, DeepSeek, Fireworks or
-        Mistral. Enter its base URL (usually ending in{' '}
-        <code className="px-1 py-0.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] rounded text-[10px]">/v1</code>
-        ), the model ID, and your key. Chats with it are sent to that provider.
-      </p>
-      <div className="flex flex-col sm:flex-row gap-2 w-full">
-        <input
-          aria-label="Custom endpoint base URL"
-          value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
-          placeholder="https://api.together.xyz/v1"
-          className={inputClass}
-        />
-        <input
-          aria-label="Custom endpoint model"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          placeholder="Model ID, e.g. meta-llama/Llama-3.3-70B-Instruct-Turbo"
-          className={inputClass}
-        />
-      </div>
-      <div className="flex items-center gap-2 w-full">
-        <input
-          type="password"
-          aria-label="Custom endpoint API key"
-          value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
-          placeholder={
-            settings?.api_key_configured ? 'API key saved - enter a new one to replace it' : 'API key'
-          }
-          className={inputClass}
-        />
-        <RichButton
-          onClick={() => void save()}
-          disabled={busy !== null || !baseUrl.trim() || !model.trim()}
-          className="h-9 shrink-0 px-3 text-xs font-semibold"
-        >
-          {busy === 'save' ? 'Saving...' : 'Save'}
-        </RichButton>
-      </div>
-      {configured && (
-        <div className="flex items-center gap-2 pt-1">
-          <RichButton
-            color="soft"
-            onClick={() =>
-              void run('test', async () => {
-                await testProviderConnection('custom')
-                return 'Connected.'
-              })
-            }
-            disabled={busy !== null}
-            className="h-9 px-4 text-xs font-semibold"
-          >
-            {busy === 'test' ? 'Testing...' : 'Test connection'}
-          </RichButton>
-          <RichButton
-            color="red"
-            onClick={() =>
-              void run('remove', async () => {
-                await deleteProviderSettings('custom')
-                setBaseUrl('')
-                setModel('')
-                return 'Removed.'
-              })
-            }
-            disabled={busy !== null}
-            className="h-9 px-3 text-xs font-semibold"
-          >
-            {busy === 'remove' ? 'Removing...' : 'Disconnect'}
-          </RichButton>
-        </div>
-      )}
-      {result && (
-        <p
-          role={result.ok ? 'status' : 'alert'}
-          className={cn(
-            'text-[11px] font-medium',
-            result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#E0533C] dark:text-[#F87171]'
-          )}
-        >
-          {result.message}
-        </p>
-      )}
-    </div>
-  )
-}
 
 interface ProfileProps {
   onClose: () => void
-}
-
-/** Keyless web search: one click installs free-search-mcp headless on the backend,
- * test-searches, and selects it; or switches between it and a saved Tavily key. */
-export function FreeSearchControl({
-  tavilyConfigured
-}: {
-  tavilyConfigured: boolean
-}): React.JSX.Element {
-  const [settings, setSettings] = useState<SearchSettings | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  const refresh = (): void => {
-    getSearchSettings().then(setSettings).catch(() => {})
-  }
-  useEffect(refresh, [])
-
-  const run = async (action: () => Promise<unknown>): Promise<void> => {
-    setBusy(true)
-    setError('')
-    try {
-      await action()
-    } catch (err) {
-      setError(friendlyErrorMessage(err, 'Free web search setup failed.'))
-    } finally {
-      setBusy(false)
-      refresh()
-    }
-  }
-
-  const connected = settings?.provider === 'free-search-mcp'
-  return (
-    <>
-      <div className="flex items-center gap-2 w-full rounded-lg bg-[#F1EFEA] dark:bg-[#2C2C2A] px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium text-[#2E2E2D] dark:text-[#EAE8E3]">
-            Free web search
-            {connected && (
-              <span className="ml-2 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
-                Connected
-              </span>
-            )}
-          </p>
-          <p aria-live="polite" className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]">
-            {busy
-              ? 'Setting up in the background. This can take up to a minute…'
-              : 'No API key needed. Queries still go to public search engines.'}
-          </p>
-        </div>
-        {connected ? (
-          tavilyConfigured && (
-            <RichButton onClick={() => void run(() => setSearchProvider('tavily'))} disabled={busy}
-              className="h-9 shrink-0 px-3 text-xs font-semibold">
-              Use Tavily
-            </RichButton>
-          )
-        ) : (
-          <RichButton
-            onClick={() => void run(() => settings?.free_search?.installed
-              ? setSearchProvider('free-search-mcp') : installFreeSearch())}
-            disabled={busy || !settings}
-            aria-busy={busy}
-            className="h-9 shrink-0 px-3 text-xs font-semibold"
-          >
-            {busy ? 'Setting up…' : settings?.free_search?.installed ? 'Use free search' : 'Set up free search'}
-          </RichButton>
-        )}
-      </div>
-      {error && <p role="alert" className="text-xs text-[#E0533C] dark:text-[#F87171]">{error}</p>}
-    </>
-  )
+  initialSection?: SettingsPage
 }
 
 /** Checks GitHub Releases for a newer Atlas. The app is not code-signed, so updating means
@@ -395,17 +68,17 @@ export function UpdateControl(): React.JSX.Element {
   const available = result?.status === 'available' ? result : null
   return (
     <div className="space-y-2 w-full">
-      <div className="flex items-center gap-2 w-full rounded-lg bg-[#F1EFEA] dark:bg-[#2C2C2A] px-3 py-2">
+      <div className="flex items-center gap-2 w-full rounded-lg bg-[#F4F4F5] dark:bg-muted px-3 py-2">
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium text-[#2E2E2D] dark:text-[#EAE8E3]">
+          <p className="text-xs font-medium text-[#27272A] dark:text-foreground">
             Updates
             {result?.current && (
-              <span className="ml-2 text-[11px] font-normal text-[#6E6D6A] dark:text-[#9E9D9A]">
+              <span className="ml-2 text-[11px] font-normal text-[#71717A] dark:text-muted-foreground">
                 Atlas {result.current}
               </span>
             )}
           </p>
-          <p aria-live="polite" className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]">
+          <p aria-live="polite" className="text-[11px] text-[#71717A] dark:text-muted-foreground">
             {busy ? 'Checking GitHub releases…'
               : available ? `Atlas ${available.latest} is available.`
               : result?.status === 'current' ? 'You are on the latest version.'
@@ -427,7 +100,7 @@ export function UpdateControl(): React.JSX.Element {
         )}
       </div>
       {available && (
-        <details className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]">
+        <details className="text-[11px] text-[#71717A] dark:text-muted-foreground">
           <summary className="cursor-pointer">What&apos;s new in {available.name}</summary>
           <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap font-sans">{available.notes || 'No release notes.'}</pre>
           <button type="button" className="mt-1 underline"
@@ -440,7 +113,14 @@ export function UpdateControl(): React.JSX.Element {
   )
 }
 
-export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
+export default function Profile({ onClose, initialSection = 'account' }: ProfileProps): React.JSX.Element {
+  const [section, setSection] = useState<SettingsPage>(initialSection)
+  const [navQuery, setNavQuery] = useState('')
+  const [seenInitial, setSeenInitial] = useState(initialSection)
+  if (seenInitial !== initialSection) {
+    setSeenInitial(initialSection)
+    setSection(initialSection)
+  }
   const fileInputRef = useRef<HTMLInputElement>(null)
   const { theme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
@@ -480,203 +160,6 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
     })
     window.api.hasAppPassword().then(setHasPassword)
   }, [])
-
-  // ---- Advanced: provider API keys + local LLM connection -----------------
-  const [isAdvancedExpanded, setIsAdvancedExpanded] = useState(false)
-  const [providerSettings, setProviderSettingsState] = useState<ProviderSettingsMap>({})
-  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({})
-  const [savingProvider, setSavingProvider] = useState<string | null>(null)
-  const [savedProvider, setSavedProvider] = useState<string | null>(null)
-
-  const [localRuntime, setLocalRuntime] = useState<LocalRuntime>('ollama')
-  const [localBaseUrl, setLocalBaseUrl] = useState('')
-  const [localModel, setLocalModel] = useState('')
-  const [localApiKey, setLocalApiKey] = useState('')
-  const [localModels, setLocalModels] = useState<string[]>([])
-  const [testingLocal, setTestingLocal] = useState(false)
-  const [localTestResult, setLocalTestResult] = useState<{ ok: boolean; message: string } | null>(
-    null
-  )
-
-  const [openrouterModel, setOpenrouterModel] = useState('')
-  const [savedOpenrouterModel, setSavedOpenrouterModel] = useState(false)
-
-  const [searchConfigured, setSearchConfigured] = useState(false)
-  const [searchKeyInput, setSearchKeyInput] = useState('')
-  const [savingSearch, setSavingSearch] = useState(false)
-  const [savedSearch, setSavedSearch] = useState(false)
-
-  const [voiceConfigured, setVoiceConfigured] = useState(false)
-  const [voiceKeyInput, setVoiceKeyInput] = useState('')
-  const [savingVoice, setSavingVoice] = useState(false)
-  const [savedVoice, setSavedVoice] = useState(false)
-
-  const refreshSearchSettings = (): void => {
-    getSearchSettings()
-      .then((s) => setSearchConfigured(s.configured))
-      .catch(() => {})
-  }
-
-  const refreshVoiceSettings = (): void => {
-    getVoiceSettings()
-      .then((s) => setVoiceConfigured(s.configured))
-      .catch(() => {})
-  }
-
-  const handleSaveVoiceKey = async (): Promise<void> => {
-    const apiKey = voiceKeyInput.trim()
-    if (!apiKey) return
-    setSavingVoice(true)
-    try {
-      await setVoiceSettings(apiKey)
-      refreshVoiceSettings()
-      setVoiceKeyInput('')
-      setSavedVoice(true)
-      setTimeout(() => setSavedVoice(false), 1500)
-    } catch {
-      // key save failed -- status pill simply stays "not configured"
-    } finally {
-      setSavingVoice(false)
-    }
-  }
-
-  const handleDisconnectVoice = async (): Promise<void> => {
-    setSavingVoice(true)
-    try {
-      await deleteVoiceSettings()
-      refreshVoiceSettings()
-    } catch {
-      // disconnect failed -- status pill simply stays "configured"
-    } finally {
-      setSavingVoice(false)
-    }
-  }
-
-  const handleSaveSearchKey = async (): Promise<void> => {
-    const apiKey = searchKeyInput.trim()
-    if (!apiKey) return
-    setSavingSearch(true)
-    try {
-      await setSearchSettings(apiKey)
-      refreshSearchSettings()
-      setSearchKeyInput('')
-      setSavedSearch(true)
-      setTimeout(() => setSavedSearch(false), 1500)
-    } catch {
-      // key save failed -- status pill simply stays "not configured"
-    } finally {
-      setSavingSearch(false)
-    }
-  }
-
-  const handleDisconnectSearch = async (): Promise<void> => {
-    setSavingSearch(true)
-    try {
-      await deleteSearchSettings()
-      refreshSearchSettings()
-    } catch {
-      // disconnect failed -- status pill simply stays "configured"
-    } finally {
-      setSavingSearch(false)
-    }
-  }
-
-  const refreshLocalModels = (): void => {
-    getLocalModels()
-      .then((result) => setLocalModels(result.models))
-      .catch(() => setLocalModels([]))
-  }
-
-  const refreshProviderSettings = (): void => {
-    getProviderSettings()
-      .then((s) => {
-        setProviderSettingsState(s)
-        if (s.local) {
-          setLocalRuntime(s.local.runtime || 'ollama')
-          setLocalBaseUrl(s.local.base_url || '')
-          setLocalModel(s.local.model || '')
-        }
-        if (s.openrouter) {
-          setOpenrouterModel(s.openrouter.model || '')
-        }
-        refreshLocalModels()
-        // Lets the model selector (ChatArea) know it should refetch and
-        // re-filter down to only actively-configured providers.
-        window.dispatchEvent(new Event('providers:updated'))
-      })
-      .catch(() => {})
-  }
-
-  const handleSaveOpenrouterModel = async (): Promise<void> => {
-    setSavedOpenrouterModel(false)
-    try {
-      await setProviderSettings('openrouter', { model: openrouterModel.trim() })
-      refreshProviderSettings()
-      setSavedOpenrouterModel(true)
-      setTimeout(() => setSavedOpenrouterModel(false), 1500)
-    } catch {
-      // ignore
-    }
-  }
-
-  useEffect(() => {
-    refreshProviderSettings()
-    refreshSearchSettings()
-    refreshVoiceSettings()
-  }, [])
-
-  const handleSaveKey = async (providerId: string): Promise<void> => {
-    const apiKey = keyInputs[providerId]?.trim()
-    if (!apiKey) return
-    setSavingProvider(providerId)
-    try {
-      await setProviderSettings(providerId, { api_key: apiKey })
-      refreshProviderSettings()
-      setKeyInputs((prev) => ({ ...prev, [providerId]: '' }))
-      setSavedProvider(providerId)
-      setTimeout(() => setSavedProvider(null), 1500)
-    } catch {
-      // key save failed -- status pill simply stays "not configured"
-    } finally {
-      setSavingProvider(null)
-    }
-  }
-
-  const handleDisconnect = async (providerId: string): Promise<void> => {
-    setSavingProvider(providerId)
-    try {
-      await deleteProviderSettings(providerId)
-      refreshProviderSettings()
-    } catch {
-      // disconnect failed -- status pill simply stays "configured"
-    } finally {
-      setSavingProvider(null)
-    }
-  }
-
-  const handleTestLocal = async (): Promise<void> => {
-    setTestingLocal(true)
-    setLocalTestResult(null)
-    try {
-      await setProviderSettings('local', {
-        base_url: localBaseUrl,
-        model: localModel,
-        runtime: localRuntime,
-        ...(localApiKey.trim() ? { api_key: localApiKey.trim() } : {})
-      })
-      setLocalApiKey('')
-      refreshProviderSettings()
-      const res = await testProviderConnection('local')
-      setLocalTestResult({ ok: true, message: res.reply || 'Connected.' })
-    } catch (err) {
-      setLocalTestResult({
-        ok: false,
-        message: err instanceof ApiError ? err.message : 'Could not reach the local model.'
-      })
-    } finally {
-      setTestingLocal(false)
-    }
-  }
 
   const persistProfile = (
     updates: Partial<{
@@ -812,77 +295,126 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
     }
   }
 
-  return (
-    <main className="flex-1 h-full flex flex-col bg-[#FAF9F6] dark:bg-[#171717] overflow-hidden">
-      <div className="shrink-0 px-6 md:px-10 pt-6 pb-4">
-        <div className="max-w-xl mx-auto flex items-center justify-between">
-          <h1 className="text-lg font-semibold tracking-tight text-[#2E2E2D] dark:text-[#EAE8E3]">
-            Profile
-          </h1>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer"
-            title="Back to chat"
-          >
-            <HugeiconsIcon icon={Cancel01Icon} size={18} />
-          </button>
-        </div>
-      </div>
+  const sections = SETTINGS_SECTIONS.filter((item) =>
+    !navQuery.trim() || `${item.label} ${item.keywords}`.toLowerCase().includes(navQuery.trim().toLowerCase()))
+  const current = SETTINGS_SECTIONS.find((item) => item.id === section) ?? SETTINGS_SECTIONS[0]
 
-      <div className="flex-1 overflow-y-auto no-scrollbar px-6 md:px-10 pb-10">
-        <div className="max-w-xl mx-auto space-y-8">
-          {/* Avatar + name */}
-          <div className="flex items-center gap-4">
-            <input
-              type="file"
-              ref={fileInputRef}
-              onChange={handleAvatarChange}
-              accept="image/*"
-              className="hidden"
-            />
-            <button
-              onClick={handleAvatarClick}
-              className="w-16 h-16 rounded-full bg-[#EAE8E3] dark:bg-[#2C2C2A] border border-[#E5E3DF] dark:border-[#2C2C2A] flex items-center justify-center overflow-hidden shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
-              title="Change photo"
-            >
-              {avatarDataUrl ? (
-                <img src={avatarDataUrl} alt="Profile" className="w-full h-full object-cover" />
-              ) : (
-                <HugeiconsIcon
-                  icon={UserIcon}
-                  size={24}
-                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                />
-              )}
+  return (
+    <main className="flex h-full flex-1 overflow-hidden bg-[#FFFFFF] dark:bg-background">
+      <nav aria-label="Settings" className="flex w-64 shrink-0 flex-col bg-chrome px-3 pb-4">
+        <div className="flex h-14 shrink-0 items-center gap-1">
+          <button type="button" onClick={onClose} aria-label="Back to chat" title="Back to chat"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#52525B] hover:bg-[#F4F4F5] dark:text-muted-foreground dark:hover:bg-muted">
+            <RuneIcon name="back" size={15} />
+          </button>
+          <p className="text-[15px] font-semibold tracking-tight text-[#18181B] dark:text-foreground">Settings</p>
+        </div>
+        <div className="mb-3 flex h-8 items-center gap-2 rounded-lg bg-[#F4F4F5] px-2.5 dark:bg-muted">
+          <RuneIcon name="glassSearch" size={13} />
+          <input value={navQuery} onChange={(e) => setNavQuery(e.target.value)} placeholder="Search" aria-label="Search settings"
+            className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[#A1A1AA]" />
+        </div>
+        <div className="space-y-0.5">
+          {sections.map((item, index) => (
+            <Fragment key={item.id}>
+              {index > 0 && sections[index - 1].group !== item.group && <div className="h-2" />}
+              <button type="button" onClick={() => setSection(item.id)} aria-current={section === item.id ? 'page' : undefined}
+                className={cn('relative isolate flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors',
+                  section === item.id ? 'font-medium text-[#18181B] dark:text-foreground'
+                    : 'text-[#52525B] hover:bg-black/[0.04] hover:text-[#18181B] dark:text-muted-foreground dark:hover:bg-white/[0.06] dark:hover:text-foreground')}>
+                {section === item.id && <motion.span layoutId="settings-active" transition={spring.snappy} className="absolute inset-0 -z-10 rounded-lg bg-black/[0.055] dark:bg-white/[0.08]" />}
+                <RuneIcon name={item.icon} size={16} />
+                {item.label}
+              </button>
+            </Fragment>
+          ))}
+          {sections.length === 0 && <p className="px-2.5 py-1 text-xs text-[#A1A1AA]">No matches</p>}
+        </div>
+      </nav>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="shrink-0 px-8 pb-4 pt-6 md:px-12">
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-4">
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-[#18181B] dark:text-foreground">{current.label}</h1>
+              <p className="mt-0.5 text-xs text-[#71717A] dark:text-muted-foreground">{current.blurb}</p>
+            </div>
+            <button onClick={onClose} aria-label="Close settings"
+              className="cursor-pointer rounded-lg p-1.5 text-[#71717A] transition-colors hover:bg-[#F4F4F5] hover:text-[#27272A] dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground">
+              <RuneIcon name="close" size={18} />
             </button>
-            <div className="flex-1 min-w-0">
-              <label className="text-xs font-medium text-[#6E6D6A] dark:text-[#9E9D9A]">
-                Display name
-              </label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                onBlur={handleNameBlur}
-                placeholder="Your name"
-                className="mt-1 w-full h-10 rounded-xl px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A] placeholder:font-normal"
-              />
-              {nameSaved && (
-                <p className="mt-1 text-[10px] text-[#6E6D6A] dark:text-[#9E9D9A]">Saved</p>
-              )}
+          </div>
+        </div>
+        <div className="no-scrollbar flex-1 overflow-y-auto px-8 pb-12 pt-5 md:px-12">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={section} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
+              transition={spring.snappy} className="mx-auto w-full max-w-3xl space-y-8">
+              {section === 'account' && (
+                <>
+<div className="flex items-center gap-4 pb-2">
+            <input type="file" ref={fileInputRef} onChange={handleAvatarChange} accept="image/*" className="hidden" />
+            <button onClick={handleAvatarClick} title="Change photo" aria-label="Change photo"
+              className="group relative flex h-14 w-14 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-black/[0.08] bg-[#E4E4E7] dark:border-white/[0.1] dark:bg-muted">
+              <GradientAvatar name={name || 'Atlas'} src={avatarDataUrl} size={56} />
+              <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                <RuneIcon name="pencil" size={15} />
+              </span>
+            </button>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-base font-semibold text-[#18181B] dark:text-foreground">{name || 'Your name'}</p>
+              <p className="text-xs text-[#A1A1AA]">Local profile · stored on this Mac</p>
             </div>
           </div>
 
-          {/* Password / app lock */}
+          <SettingsSection title="Profile">
+            <SettingsRow title="Display name" description={nameSaved ? 'Saved' : 'How Atlas greets you and signs documents.'}>
+              <input value={name} onChange={(e) => setName(e.target.value)} onBlur={handleNameBlur} placeholder="Your name"
+                aria-label="Display name"
+                className="h-9 w-56 rounded-lg bg-[#F4F4F5] px-3 text-sm text-[#27272A] outline-none placeholder:text-[#A1A1AA] dark:bg-muted dark:text-foreground" />
+            </SettingsRow>
+            <SettingsRow title="Photo" description="Shown in the sidebar.">
+              <button type="button" onClick={handleAvatarClick}
+                className="h-8 rounded-lg border border-black/[0.08] px-3 text-xs font-medium text-[#27272A] hover:bg-[#F4F4F5] dark:border-white/[0.1] dark:text-foreground dark:hover:bg-muted">
+                {avatarDataUrl ? 'Change photo' : 'Add photo'}
+              </button>
+            </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection title="Account management">
+            <SettingsRow title="Delete account"
+              description={deleteError || 'Permanently deletes your account, provider keys and all stored conversation memory. This cannot be undone.'}>
+              {confirmingDelete ? (
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setConfirmingDelete(false)} disabled={deletingAccount}
+                    className="h-8 rounded-lg border border-black/[0.08] px-3 text-xs font-medium text-[#52525B] dark:border-white/[0.1] dark:text-muted-foreground">
+                    Cancel
+                  </button>
+                  <RichButton onClick={handleDeleteAccount} disabled={deletingAccount} color="red" className="h-8 px-3 text-xs font-semibold">
+                    {deletingAccount ? 'Deleting…' : 'Yes, delete everything'}
+                  </RichButton>
+                </div>
+              ) : (
+                <RichButton onClick={() => setConfirmingDelete(true)} color="red" className="h-8 px-3 text-xs font-semibold">
+                  Delete account
+                </RichButton>
+              )}
+            </SettingsRow>
+          </SettingsSection>
+                </>
+              )}
+              {section === 'privacy' && (
+                <>
+{/* Password / app lock */}
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <HugeiconsIcon
                 icon={LockIcon}
                 size={15}
-                className="text-[#6E6D6A] dark:text-[#9E9D9A]"
+                className="text-[#71717A] dark:text-muted-foreground"
               />
-              <h2 className="text-sm font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">App lock</h2>
+              <h2 className="text-sm font-semibold text-[#27272A] dark:text-foreground">App lock</h2>
             </div>
-            <p className="text-xs text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
+            <p className="text-xs text-[#71717A] dark:text-muted-foreground leading-relaxed">
               {hasPassword
                 ? 'A password is required to open this app. Your chats and API keys are stored on this Mac, so this is worth keeping on.'
                 : 'Optional. Set a password to require it whenever Atlas opens. Your chats and API keys are stored on this Mac.'}
@@ -895,7 +427,7 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   placeholder="Current password"
-                  className="w-full h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
+                  className="w-full h-9 rounded-lg px-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA]"
                 />
               )}
               <input
@@ -903,21 +435,21 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="New password"
-                className="w-full h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
+                className="w-full h-9 rounded-lg px-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA]"
               />
               <input
                 type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Confirm new password"
-                className="w-full h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
+                className="w-full h-9 rounded-lg px-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA]"
               />
 
               {passwordError && (
                 <p className="text-xs text-[#E0533C] dark:text-[#F87171]">{passwordError}</p>
               )}
               {passwordSaved && (
-                <p className="text-xs text-[#6E6D6A] dark:text-[#9E9D9A]">Password saved.</p>
+                <p className="text-xs text-[#71717A] dark:text-muted-foreground">Password saved.</p>
               )}
 
               <div className="flex items-center gap-2 pt-1">
@@ -943,9 +475,13 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
             </form>
           </div>
 
-          {/* Appearance */}
+                          </>
+              )}
+              {section === 'appearance' && (
+                <>
+{/* Appearance */}
           <div className="flex items-center justify-between py-2">
-            <span className="text-sm font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
+            <span className="text-sm font-semibold text-[#27272A] dark:text-foreground">
               Appearance
             </span>
             {mounted && (
@@ -975,32 +511,25 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
             )}
           </div>
 
-          {/* Personalization */}
-          <div className="space-y-4 pt-4 border-t border-[#E5E3DF] dark:border-[#2C2C2A]">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <HugeiconsIcon
-                  icon={UserIcon}
-                  size={15}
-                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                />
-                <h2 className="text-sm font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
-                  Personalization
-                </h2>
-              </div>
-              {personalizationSaved && (
-                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  Saved settings
-                </span>
+                          </>
               )}
-            </div>
-
+              {section === 'personalization' && (
+                <>
+{/* Personalization */}
+          <div className="space-y-6">
             {/* Custom Memory Prompt */}
             <div className="space-y-2">
-              <label className="block text-xs font-semibold text-[#6E6D6A] dark:text-[#9E9D9A]">
-                Persistent Memory & Custom Instructions
-              </label>
-              <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
+              <div className="flex items-center justify-between gap-4">
+                <label className="block text-xs font-semibold text-[#71717A] dark:text-muted-foreground">
+                  Persistent Memory & Custom Instructions
+                </label>
+                {personalizationSaved && (
+                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    Saved settings
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#71717A] dark:text-muted-foreground leading-relaxed">
                 This prompt is cooked into the start of each conversation. Tell the AI who you are,
                 what projects you are working on, or how it should remember you.
               </p>
@@ -1010,16 +539,16 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
                 onBlur={handleMemoryPromptBlur}
                 placeholder="e.g. I am a frontend developer working on a React desktop app. Keep explanations concise, prioritize modern code patterns, and explain key design decisions."
                 rows={4}
-                className="w-full rounded-xl p-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A] placeholder:font-normal border border-transparent focus:border-[#2E2E2D] dark:focus:border-[#EAE8E3] resize-none"
+                className="w-full rounded-xl p-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA] placeholder:font-normal border border-transparent focus:border-[#27272A] dark:focus:border-[#FAFAFA] resize-none"
               />
             </div>
 
             {/* Response Style Options */}
             <div className="space-y-2">
-              <label className="block text-xs font-semibold text-[#6E6D6A] dark:text-[#9E9D9A]">
+              <label className="block text-xs font-semibold text-[#71717A] dark:text-muted-foreground">
                 Response Style
               </label>
-              <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
+              <p className="text-[11px] text-[#71717A] dark:text-muted-foreground leading-relaxed">
                 Select the tone and detail level of responses.
               </p>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
@@ -1045,7 +574,7 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
                           'text-[10px] font-normal leading-tight',
                           responseStyle === style.id
                             ? 'text-white/70 dark:text-zinc-900/65'
-                            : 'text-[#6E6D6A] dark:text-[#9E9D9A]'
+                            : 'text-[#71717A] dark:text-muted-foreground'
                         )}
                       >
                         {style.desc}
@@ -1057,354 +586,14 @@ export default function Profile({ onClose }: ProfileProps): React.JSX.Element {
             </div>
           </div>
 
-          <UpdateControl />
-
-          {/* Advanced: provider API keys + local LLM connection */}
-          <div className="space-y-3">
-            <button
-              onClick={() => setIsAdvancedExpanded(!isAdvancedExpanded)}
-              className="w-full flex items-center justify-between gap-2 cursor-pointer group"
-            >
-              <div className="flex items-center gap-2">
-                <HugeiconsIcon
-                  icon={Settings01Icon}
-                  size={15}
-                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                />
-                <h2 className="text-sm font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
-                  Advanced
-                </h2>
-                <span className="text-[10px] text-[#9E9D9A] dark:text-[#6E6D6A]">
-                  Providers & local models
-                </span>
-              </div>
-              <HugeiconsIcon
-                icon={ArrowDown}
-                size={13}
-                className={cn(
-                  'text-[#9E9D9A] dark:text-[#6E6D6A] group-hover:text-[#2E2E2D] dark:group-hover:text-[#EAE8E3] transition-transform duration-200',
-                  isAdvancedExpanded && 'rotate-180'
-                )}
-              />
-            </button>
-
-            {isAdvancedExpanded && (
-              <div className="space-y-6 animate-in fade-in slide-in-from-top-1 duration-200">
-                <div className="space-y-2 w-full">
-                  <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A]">
-                    Paste an API key for any provider you want to chat with. Keys are stored locally
-                    and never leave your machine except to call that provider.
-                  </p>
-                  {KEY_PROVIDERS.map((p) => {
-                    const configured = !!providerSettings[p.id]?.configured
-                    return (
-                      <div key={p.id} className="flex flex-col gap-1 w-full">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-medium text-[#2E2E2D] dark:text-[#EAE8E3]">
-                            {p.name}
-                          </span>
-                          <span className="text-[10px] text-[#9E9D9A] dark:text-[#6E6D6A]">
-                            {p.hint}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 w-full">
-                          <input
-                            type="password"
-                            value={keyInputs[p.id] || ''}
-                            onChange={(e) =>
-                              setKeyInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
-                            }
-                            placeholder={configured ? 'Connected' : 'Paste API key'}
-                            className="flex-1 min-w-0 h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                          />
-                          {configured ? (
-                            <RichButton
-                              onClick={() => handleDisconnect(p.id)}
-                              disabled={savingProvider === p.id}
-                              color="red"
-                              className="h-9 shrink-0 px-3 text-xs font-semibold"
-                            >
-                              {savingProvider === p.id ? 'Disconnecting...' : 'Disconnect'}
-                            </RichButton>
-                          ) : (
-                            <RichButton
-                              onClick={() => handleSaveKey(p.id)}
-                              disabled={savingProvider === p.id || !keyInputs[p.id]?.trim()}
-                              className="h-9 shrink-0 px-3 text-xs font-semibold"
-                            >
-                              {savedProvider === p.id ? 'Saved' : 'Save'}
-                            </RichButton>
-                          )}
-                        </div>
-                        {p.id === 'openrouter' && configured && (
-                          <div className="flex items-center gap-2 mt-1 w-full pl-4 animate-in fade-in duration-200">
-                            <span className="text-[10px] font-medium text-[#6E6D6A] dark:text-[#9E9D9A] shrink-0">
-                              Model Slug:
-                            </span>
-                            <input
-                              type="text"
-                              value={openrouterModel}
-                              onChange={(e) => setOpenrouterModel(e.target.value)}
-                              onBlur={handleSaveOpenrouterModel}
-                              placeholder="e.g. deepseek/deepseek-chat (default: openai/gpt-4o)"
-                              className="flex-1 h-8 rounded-lg px-2.5 bg-[#F1EFEA]/80 dark:bg-[#2C2C2A]/80 text-xs text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                            />
-                            {savedOpenrouterModel && (
-                              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold shrink-0 animate-in fade-in duration-200">
-                                Saved
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-
-                <CustomEndpointSettings
-                  settings={providerSettings.custom}
-                  onChanged={refreshProviderSettings}
-                />
-
-                <div className="space-y-2 w-full">
-                  <h3 className="text-xs font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
-                    Local LLM
-                  </h3>
-                  {localRuntime === 'ollama' && <LocalRuntimeControl />}
-                  <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
-                    Connect any OpenAI-compatible local server. Ollama (default), LM Studio, and
-                    vLLM are detected automatically; available models are fetched from its{' '}
-                    <code className="px-1 py-0.5 bg-[#F1EFEA] dark:bg-[#2C2C2A] rounded text-[10px]">
-                      /v1/models
-                    </code>{' '}
-                    endpoint.
-                  </p>
-                  <label className="block text-[11px] font-medium text-[#6E6D6A] dark:text-[#9E9D9A]">
-                    Local server type
-                  </label>
-                  <select
-                    value={localRuntime}
-                    onChange={(e) => {
-                      const runtime = e.target.value as LocalRuntime
-                      setLocalRuntime(runtime)
-                      const preset = LOCAL_RUNTIME_PRESETS[runtime].baseUrl
-                      if (preset) setLocalBaseUrl(preset)
-                      setLocalModels([])
-                    }}
-                    className="w-full h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none"
-                  >
-                    {(Object.keys(LOCAL_RUNTIME_PRESETS) as LocalRuntime[]).map((runtime) => (
-                      <option key={runtime} value={runtime}>
-                        {LOCAL_RUNTIME_PRESETS[runtime].label}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex flex-col sm:flex-row gap-2 w-full">
-                    <input
-                      value={localBaseUrl}
-                      onChange={(e) => setLocalBaseUrl(e.target.value)}
-                      onBlur={refreshLocalModels}
-                      placeholder="Endpoint -- Ollama :11434, LM Studio :1234, or vLLM /v1"
-                      className="flex-1 min-w-0 h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                    />
-                    <input
-                      list="local-models"
-                      value={localModel}
-                      onChange={(e) => setLocalModel(e.target.value)}
-                      placeholder="Model name"
-                      className="flex-1 min-w-0 h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                    />
-                    <datalist id="local-models">
-                      {localModels.map((model) => (
-                        <option key={model} value={model} />
-                      ))}
-                    </datalist>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-medium text-[#6E6D6A] dark:text-[#9E9D9A]">
-                      Local server API key <span className="font-normal">(optional)</span>
-                    </label>
-                    <input
-                      type="password"
-                      value={localApiKey}
-                      onChange={(e) => setLocalApiKey(e.target.value)}
-                      placeholder={
-                        providerSettings.local?.api_key_configured
-                          ? 'API key saved - enter a new value to replace it'
-                          : 'Required only when LM Studio or vLLM is protected'
-                      }
-                      className="w-full h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2 pt-1">
-                    <RichButton
-                      onClick={() => {
-                        void setProviderSettings('local', {
-                          base_url: localBaseUrl,
-                          model: localModel,
-                          runtime: localRuntime,
-                          ...(localApiKey.trim() ? { api_key: localApiKey.trim() } : {})
-                        }).then(() => {
-                          setLocalApiKey('')
-                          refreshLocalModels()
-                          refreshProviderSettings()
-                        })
-                      }}
-                      color="soft"
-                      className="h-9 px-4 text-xs font-semibold"
-                    >
-                      Refresh models
-                    </RichButton>
-                    <RichButton
-                      onClick={handleTestLocal}
-                      disabled={testingLocal}
-                      className="h-9 px-4 text-xs font-semibold"
-                    >
-                      {testingLocal ? 'Testing connection...' : 'Test connection'}
-                    </RichButton>
-                  </div>
-                  {localTestResult && (
-                    <p
-                      className={cn(
-                        'text-xs',
-                        localTestResult.ok
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-[#E0533C] dark:text-[#F87171]'
-                      )}
-                    >
-                      {localTestResult.message}
-                    </p>
-                  )}
-                </div>
-
-                <div className="space-y-2 w-full">
-                  <h3 className="text-xs font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
-                    Web search
-                  </h3>
-                  <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
-                    Backs Web search, Research, and Auto&apos;s web lookups. Use free web search
-                    (no API key) or a Tavily key.
-                  </p>
-                  <FreeSearchControl tavilyConfigured={searchConfigured} />
-                  <div className="flex items-center gap-2 w-full">
-                    <input
-                      type="password"
-                      value={searchKeyInput}
-                      onChange={(e) => setSearchKeyInput(e.target.value)}
-                      placeholder={searchConfigured ? 'Connected' : 'Paste Tavily API key'}
-                      className="flex-1 min-w-0 h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                    />
-                    {searchConfigured ? (
-                      <RichButton
-                        onClick={handleDisconnectSearch}
-                        disabled={savingSearch}
-                        color="red"
-                        className="h-9 shrink-0 px-3 text-xs font-semibold"
-                      >
-                        {savingSearch ? 'Disconnecting...' : 'Disconnect'}
-                      </RichButton>
-                    ) : (
-                      <RichButton
-                        onClick={handleSaveSearchKey}
-                        disabled={savingSearch || !searchKeyInput.trim()}
-                        className="h-9 shrink-0 px-3 text-xs font-semibold"
-                      >
-                        {savedSearch ? 'Saved' : 'Save'}
-                      </RichButton>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-2 w-full">
-                  <h3 className="text-xs font-semibold text-[#2E2E2D] dark:text-[#EAE8E3]">
-                    Voice typing
-                  </h3>
-                  <p className="text-[11px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
-                    Backs the mic button&apos;s dictation, via Groq&apos;s Whisper API. From{' '}
-                    <span className="font-medium">console.groq.com</span> -&gt; API Keys.
-                  </p>
-                  <div className="flex items-center gap-2 w-full">
-                    <input
-                      type="password"
-                      value={voiceKeyInput}
-                      onChange={(e) => setVoiceKeyInput(e.target.value)}
-                      placeholder={voiceConfigured ? 'Connected' : 'Paste Groq API key'}
-                      className="flex-1 min-w-0 h-9 rounded-lg px-3 bg-[#F1EFEA] dark:bg-[#2C2C2A] text-sm text-[#2E2E2D] dark:text-[#EAE8E3] outline-none placeholder:text-[#9E9D9A]"
-                    />
-                    {voiceConfigured ? (
-                      <RichButton
-                        onClick={handleDisconnectVoice}
-                        disabled={savingVoice}
-                        color="red"
-                        className="h-9 shrink-0 px-3 text-xs font-semibold"
-                      >
-                        {savingVoice ? 'Disconnecting...' : 'Disconnect'}
-                      </RichButton>
-                    ) : (
-                      <RichButton
-                        onClick={handleSaveVoiceKey}
-                        disabled={savingVoice || !voiceKeyInput.trim()}
-                        className="h-9 shrink-0 px-3 text-xs font-semibold"
-                      >
-                        {savedVoice ? 'Saved' : 'Save'}
-                      </RichButton>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Danger zone */}
-          <div className="space-y-3 pt-4 border-t border-red-200 dark:border-[#441C1A]">
-            <div className="flex items-center gap-2">
-              <HugeiconsIcon
-                icon={Alert01Icon}
-                size={15}
-                className="text-red-500 dark:text-[#F87171]"
-              />
-              <h2 className="text-sm font-semibold text-red-500 dark:text-[#F87171]">
-                Danger zone
-              </h2>
-            </div>
-            <p className="text-xs text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
-              Permanently deletes your account, connected provider keys, and all stored conversation
-              memory. This cannot be undone.
-            </p>
-
-            {deleteError && (
-              <p className="text-xs text-[#E0533C] dark:text-[#F87171]">{deleteError}</p>
-            )}
-
-            {confirmingDelete ? (
-              <div className="flex items-center gap-2">
-                <RichButton
-                  onClick={handleDeleteAccount}
-                  disabled={deletingAccount}
-                  color="red"
-                  className="h-9 px-4 text-xs font-semibold"
-                >
-                  {deletingAccount ? 'Deleting...' : 'Yes, delete everything'}
-                </RichButton>
-                <RichButton
-                  onClick={() => setConfirmingDelete(false)}
-                  disabled={deletingAccount}
-                  color="soft"
-                  className="h-9 px-4 text-xs font-semibold"
-                >
-                  Cancel
-                </RichButton>
-              </div>
-            ) : (
-              <RichButton
-                onClick={() => setConfirmingDelete(true)}
-                color="red"
-                className="h-9 px-4 text-xs font-semibold"
-              >
-                Delete account
-              </RichButton>
-            )}
-          </div>
+                          </>
+              )}
+              {section === 'models' && <ModelsPage />}
+              {section === 'providers' && <ProvidersPage />}
+              {section === 'connections' && <ConnectionsSettings />}
+              {section === 'updates' && <UpdateControl />}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </div>
     </main>

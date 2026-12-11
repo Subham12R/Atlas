@@ -37,7 +37,10 @@ class GeminiAdapter(BaseAdapter):
         self.debug = debug
 
     capabilities = AdapterCapabilities(tool_calls=True,
-                                       supported_models=('gemini-2.5-pro', 'gemini-2.5-flash'))
+                                       supported_models=('gemini-3.1-pro-preview', 'gemini-3.8-flash',
+                                                         'gemini-3.5-flash', 'gemini-3.5-flash-lite',
+                                                         'gemini-3.1-flash-lite', 'gemini-2.5-pro',
+                                                         'gemini-2.5-flash', 'gemini-2.5-flash-lite'))
 
     async def run_turn(self, messages: list[TurnMessage], tools: list[dict]) -> AdapterTurn:
         system = '\n'.join(m.content for m in messages if m.role == 'system')
@@ -110,7 +113,10 @@ class GeminiAdapter(BaseAdapter):
 
     def _chat_config(self):
         thinking = self._thinking_config()
-        return types.GenerateContentConfig(thinking_config=thinking) if thinking else None
+        system = self.chat_system()
+        if not thinking and not system:
+            return None
+        return types.GenerateContentConfig(thinking_config=thinking, system_instruction=system)
 
     async def init(self) -> None:
         pass

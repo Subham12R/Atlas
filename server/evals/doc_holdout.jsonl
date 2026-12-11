@@ -1,0 +1,6 @@
+{"fixture_version":1,"id":"device-loss","category":"direct","query":"When should a stolen device be reported to the IT security desk?","relevant":["within one hour"]}
+{"fixture_version":1,"id":"key-rotation","category":"direct","query":"For how long is the old key valid after a key rotation?","relevant":["rotated key keeps working for 24 hours"]}
+{"fixture_version":1,"id":"expense-deadline","category":"direct","query":"When is the deadline to submit expense reports after travel?","relevant":["within 30 days of returning"]}
+{"fixture_version":1,"id":"shared-hours","category":"direct","query":"What core collaboration hours apply to remote employees?","relevant":["10:00 to 15:00"]}
+{"fixture_version":1,"id":"uncovered-benefit","category":"negative","query":"Does the handbook cover fertility treatment costs?","relevant":[]}
+{"fixture_version":1,"id":"uncovered-api","category":"negative","query":"Which OAuth refresh token grants does the payments API support?","relevant":[]}

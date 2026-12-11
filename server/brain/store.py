@@ -41,6 +41,9 @@ class MemoryStore:
             "UPDATE threads SET rolling_summary=? WHERE id=?", (summary, thread_id))
         self.con.commit()
 
+    def has_any_messages(self) -> bool:
+        return self.con.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
+
     def has_messages(self, thread_id: str) -> bool:
         row = self.con.execute(
             "SELECT 1 FROM messages WHERE thread_id=? LIMIT 1", (thread_id,)).fetchone()
@@ -68,16 +71,39 @@ class MemoryStore:
         return mid
 
     def recent_chunks(self, thread_id: str, limit: int = 2) -> list[tuple]:
-        """Latest searchable chunks from this thread, newest first."""
+        """Latest searchable chunks from this thread, oldest of them first."""
+        return [(text, tid, 0.0) for _, text, tid in self.recent_chunk_rows(thread_id, limit)]
+
+    def recent_chunk_rows(self, thread_id: str, limit: int = 2) -> list[tuple]:
+        """Latest assistant chunks of this thread with ids -> [(chunk_id, text, thread_id), ...]."""
         rows = self.con.execute(
-            """SELECT c.text, c.thread_id
+            """SELECT c.id, c.text, c.thread_id
                FROM chunks c
                JOIN messages m ON m.id = c.message_id
                WHERE c.thread_id=? AND m.role='assistant'
                ORDER BY c.id DESC LIMIT ?""",
             (thread_id, limit),
         ).fetchall()
-        return [(row["text"], row["thread_id"], 0.0) for row in reversed(rows)]
+        return [(row["id"], row["text"], row["thread_id"]) for row in reversed(rows)]
+
+    def chunk_meta(self, chunk_ids: list[int]) -> dict[int, dict]:
+        """Who said a chunk, when, and in which chat -> {chunk_id: {...}} (for memory citations)."""
+        if not chunk_ids:
+            return {}
+        rows = self.con.execute(
+            f"""SELECT c.id, c.message_id, m.role, m.created_at, t.title
+                FROM chunks c JOIN messages m ON m.id = c.message_id
+                LEFT JOIN threads t ON t.id = c.thread_id
+                WHERE c.id IN ({','.join('?' * len(chunk_ids))})""", tuple(chunk_ids)).fetchall()
+        return {r["id"]: {"message_id": r["message_id"], "role": r["role"],
+                          "created_at": r["created_at"], "title": r["title"] or ""} for r in rows}
+
+    def last_user_message(self, thread_id: str) -> str:
+        """The thread's latest stored user turn ('' if none): context for short follow-ups."""
+        row = self.con.execute(
+            "SELECT content FROM messages WHERE thread_id=? AND role='user' ORDER BY id DESC LIMIT 1",
+            (thread_id,)).fetchone()
+        return row["content"] if row else ""
 
     def keyword_search(self, query: str, k: int = 12,
                        scope_thread_id: str | None = None) -> list[tuple]:

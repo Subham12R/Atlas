@@ -38,7 +38,7 @@ export function ModeSelector({
           align="start"
           sideOffset={4}
           aria-label="Execution mode options"
-          className="z-50 w-64 rounded-xl border border-[#E5E3DF] bg-[#FAF9F6] p-2 text-[#2E2E2D] shadow-md outline-none dark:border-[#2C2C2A] dark:bg-[#252523] dark:text-[#EAE8E3] animate-in data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2"
+          className="z-50 w-64 rounded-xl border border-[#E4E4E7] bg-[#FFFFFF] p-2 text-[#27272A] shadow-md outline-none dark:border-[#27272A] dark:bg-card dark:text-foreground animate-in data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2"
         >
           <div className="flex flex-col gap-3">
             {modes.map((mode) => (
@@ -50,7 +50,7 @@ export function ModeSelector({
                   onChange(mode.value)
                   setOpen(false)
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-md p-2 text-left text-xs text-[#6E6D6A] hover:bg-[#F1EFEA] hover:text-[#2E2E2D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-[#9E9D9A] dark:hover:bg-[#2C2C2A] dark:hover:text-[#EAE8E3]"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md p-2 text-left text-xs text-[#71717A] hover:bg-[#F4F4F5] hover:text-[#27272A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground"
               >
                 {mode.label}
               </button>

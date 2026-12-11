@@ -60,8 +60,8 @@ it('passes the selected mode and existing prompt fields to its parent', async ()
   )
 
   await screen.findByRole('button', { name: 'Model: Auto' })
-  fireEvent.click(screen.getByRole('button', { name: 'Intent: Auto' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Research' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add files and tools' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Deep research' }))
   fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), {
     target: { value: 'Find the facts' }
   })
@@ -71,7 +71,7 @@ it('passes the selected mode and existing prompt fields to its parent', async ()
     'Find the facts', 'deepResearch', 'auto', null, [], 'auto', 'research_brief',
     { reasoning: 'medium', allowCloud: false, imageProvider: undefined }
   )
-  fireEvent.click(screen.getByRole('button', { name: 'Intent: Research' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add files and tools' }))
   fireEvent.click(screen.getByRole('button', { name: 'Web search' }))
   fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), {
     target: { value: 'Quick lookup' }
@@ -118,8 +118,10 @@ it('filters connected models from the composer and sends the selected local mode
   expect(model.closest('header')).toBeNull()
   fireEvent.click(model)
   fireEvent.click(screen.getByRole('switch', { name: 'Allow cloud models in Auto' }))
-  fireEvent.change(screen.getByRole('slider', { name: /Reasoning/ }), { target: { value: '4' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Reasoning' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Reasoning: Maximum' }))
   expect(localStorage.getItem('atlas.reasoning')).toBe('max')
+  expect(screen.getByRole('slider', { name: 'Reasoning effort level' }).getAttribute('aria-valuenow')).toBe('4')
   fireEvent.change(screen.getByRole('searchbox', { name: 'Filter models' }), {
     target: { value: 'qwen' }
   })
@@ -317,11 +319,15 @@ it('links each issued source in a grouped citation and shows its source card', (
   render(<ChatArea isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()}
     activeChat={chat} onSendMessage={vi.fn()} onNewChat={vi.fn()}
     onTogglePin={vi.fn()} onMessageRevealed={vi.fn()} onStopSending={vi.fn()} />)
-  expect(screen.getByRole('link', { name: '[S1]' }).getAttribute('href')).toBe('https://example.org/1')
-  expect(screen.getByRole('link', { name: '[S3]' }).getAttribute('href')).toBe('https://example.org/3')
-  expect(screen.queryByRole('link', { name: '[S9]' })).toBeNull()
-  expect(screen.queryByRole('link', { name: /Unsafe link/ })).toBeNull()
-  expect(screen.getByText(/Used 2 sources/)).toBeTruthy()
+  // Issued web sources become one citation pill per marker; unknown and unsafe ones stay text.
+  expect(screen.getByRole('button', { name: 'Sources: S1 example.org, S3 example.org' })).toBeTruthy()
+  expect(screen.getByText(/unknown \[S9\]/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Sources: S2/ })).toBeNull()
+  expect(screen.queryByRole('link', { name: /Unsafe link|alert/ })).toBeNull()
+  // The footer lists both cited web sources with their real links.
+  fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+  expect(screen.getByRole('link', { name: /First source/ }).getAttribute('href')).toBe('https://example.org/1')
+  expect(screen.getByRole('link', { name: /Third source/ }).getAttribute('href')).toBe('https://example.org/3')
 })
 
 it('labels indexed-document citations with file and page and lists only cited ones', () => {
@@ -341,14 +347,14 @@ it('labels indexed-document citations with file and page and lists only cited on
   render(<ChatArea isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()}
     activeChat={chat} onSendMessage={vi.fn()} onNewChat={vi.fn()}
     onTogglePin={vi.fn()} onMessageRevealed={vi.fn()} onStopSending={vi.fn()} />)
-  // The inline marker and the cited-document chip both name the file and page.
-  expect(screen.getAllByTitle('leave-policy.pdf, page 2')[0].textContent).toBe('[D1]')
-  expect(screen.queryByTitle('trip.md, indexed document')).toBeNull() // recalled but not cited
-  const cited = screen.getByLabelText('Cited documents')
-  expect(cited.textContent).toBe('D1 · leave-policy.pdf · p. 2')
+  // The inline pill names the file; the sources footer lists only what was cited, with its page.
+  expect(screen.getByRole('button', { name: 'Sources: D1 leave-policy.pdf' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /1 source/ }))
+  expect(screen.getByText('leave-policy.pdf · page 2')).toBeTruthy()
+  expect(screen.queryByText(/trip\.md/)).toBeNull() // recalled but not cited
 })
 
-it('approves only checked plan steps, retries in place, and shows saved trace chips', async () => {
+it('approves only checked plan steps, retries in place, and shows saved run steps', async () => {
   Element.prototype.scrollIntoView = vi.fn()
   vi.stubGlobal('api', { getBackendConnection: async () => ({ url: 'http://127.0.0.1:8000', token: 'fixture-token' }) })
   vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input) =>
@@ -374,7 +380,10 @@ it('approves only checked plan steps, retries in place, and shows saved trace ch
     activeChat={chat} onSendMessage={onSendMessage} onNewChat={vi.fn()} onComposerChange={onComposerChange}
     onRetryMessage={onRetryMessage} onPlanStatus={onPlanStatus} openThread={(id) => (id === 'old' ? open : undefined)}
     onTogglePin={vi.fn()} onMessageRevealed={vi.fn()} onStopSending={vi.fn()} />)
-  expect(screen.getByRole('list', { name: 'Run steps' }).textContent).toContain('web search: migration')
+  const traceToggle = screen.getByRole('button', { name: 'Searched the web' })
+  expect(traceToggle.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(traceToggle)
+  expect(traceToggle.getAttribute('aria-expanded')).toBe('true')
   fireEvent.click(screen.getByRole('button', { name: /Past conversation/ }))
   expect(open).toHaveBeenCalled()
 
@@ -389,4 +398,150 @@ it('approves only checked plan steps, retries in place, and shows saved trace ch
   const [text, tool, , , attachments] = onSendMessage.mock.lastCall!
   expect([text, tool]).toEqual(['Approved steps 1, 3. Carry out only these, step by step.', null])
   expect(attachments).toEqual([expect.objectContaining({ name: 'approved-plan.md', content: '1. Back up\n3. Verify' })])
+})
+
+it('renders a document card in chat and opens it in the side panel on click', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  vi.stubGlobal('api', { getBackendConnection: async () => ({ url: 'http://127.0.0.1:8000', token: 'fixture-token' }) })
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input) =>
+    new Response(JSON.stringify(String(input).endsWith('/settings/providers/local/models')
+      ? { runtime: 'ollama', models: [] } : { local: { configured: true } }),
+    { headers: { 'Content-Type': 'application/json' } })))
+  const onOpenDocument = vi.fn()
+  const chat: Chat = {
+    id: 'doc-chat', title: 'PDF chat', isPinned: false, timestamp: '', provider: 'local',
+    sessionId: null, threadId: null,
+    messages: [
+      { id: 'u1', sender: 'user', timestamp: '', content: 'Create a Q1 report PDF' },
+      {
+        id: 'a1', sender: 'assistant', timestamp: '', content: '', tool: 'createPdf',
+        document: { requestId: 'req-1', docId: 'doc-42', title: 'Q1 Report', status: 'ready', versionCount: 2 }
+      }
+    ]
+  }
+  const { rerender } = render(
+    <ChatArea isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()} activeChat={chat}
+      onSendMessage={vi.fn()} onNewChat={vi.fn()} onTogglePin={vi.fn()}
+      onMessageRevealed={vi.fn()} onStopSending={vi.fn()}
+      activeDocumentId={null} onOpenDocument={onOpenDocument} />
+  )
+  const card = screen.getByRole('button', { name: /^Q1 Report/ })
+  expect(card.textContent).toContain('Q1 Report.pdf')
+  expect(card.getAttribute('aria-pressed')).toBe('false')
+  fireEvent.click(card)
+  expect(onOpenDocument).toHaveBeenCalledWith('doc-42')
+
+  rerender(
+    <ChatArea isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()} activeChat={chat}
+      onSendMessage={vi.fn()} onNewChat={vi.fn()} onTogglePin={vi.fn()}
+      onMessageRevealed={vi.fn()} onStopSending={vi.fn()}
+      activeDocumentId="doc-42" onOpenDocument={onOpenDocument} />
+  )
+  expect(screen.getByRole('button', { name: /^Q1 Report/ }).getAttribute('aria-pressed')).toBe('true')
+})
+
+it('renders a draft approval card with Create PDF and Review actions', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  vi.stubGlobal('api', { getBackendConnection: async () => ({ url: 'http://127.0.0.1:8000', token: 'fixture-token' }) })
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input) =>
+    new Response(JSON.stringify(String(input).endsWith('/settings/providers/local/models')
+      ? { runtime: 'ollama', models: [] } : { local: { configured: true } }),
+    { headers: { 'Content-Type': 'application/json' } })))
+  const onOpenDraftAsPdf = vi.fn()
+  const chat: Chat = {
+    id: 'draft-chat', title: 'Draft chat', isPinned: false, timestamp: '', provider: 'local',
+    sessionId: null, threadId: null,
+    messages: [
+      { id: 'u1', sender: 'user', timestamp: '', content: 'Draft a decision memo' },
+      {
+        id: 'a1', sender: 'assistant', timestamp: '', content: '# Decision Memo\n\nAdopt option A.',
+        draft: { id: 'draft-1', kind: 'decision_memo', filename: 'decision-memo.md' }
+      }
+    ]
+  }
+  render(
+    <ChatArea isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()} activeChat={chat}
+      onSendMessage={vi.fn()} onNewChat={vi.fn()} onTogglePin={vi.fn()}
+      onMessageRevealed={vi.fn()} onStopSending={vi.fn()}
+      onOpenDraftAsPdf={onOpenDraftAsPdf} />
+  )
+  expect(screen.getByText('Decision memo draft')).toBeTruthy()
+  expect(screen.getByText('Ready for review')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Create PDF' }))
+  expect(onOpenDraftAsPdf).toHaveBeenCalledWith('decision-memo.md', '# Decision Memo\n\nAdopt option A.')
+  expect(screen.getByRole('button', { name: 'Review and save Decision memo' })).toBeTruthy()
+})
+
+it('expands configured cloud providers into selectable models with brand SVG logos', async () => {
+  vi.stubGlobal('api', { getBackendConnection: async () => ({ url: 'http://127.0.0.1:8000', token: 'fixture-token' }) })
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/providers') {
+      return new Response(JSON.stringify([
+        {
+          provider: 'anthropic',
+          models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+          capabilities: { tool_calls: true, streamed_arguments: true, tool_models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] }
+        },
+        {
+          provider: 'gemini',
+          models: ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'],
+          capabilities: { tool_calls: true, streamed_arguments: true, tool_models: ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] }
+        }
+      ]), { headers: { 'Content-Type': 'application/json' } })
+    }
+    if (path === '/settings/providers/local/models') {
+      return new Response(JSON.stringify({ runtime: 'ollama', models: [] }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({
+      anthropic: { configured: true },
+      gemini: { configured: true },
+      local: { configured: false }
+    }), { headers: { 'Content-Type': 'application/json' } })
+  }))
+
+  const onSendMessage = vi.fn()
+  render(
+    <ChatArea isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()} activeChat={null}
+      onSendMessage={onSendMessage} onNewChat={vi.fn()} onTogglePin={vi.fn()}
+      onMessageRevealed={vi.fn()} onStopSending={vi.fn()} />
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Model: Auto' }))
+  const sonnetBtn = await screen.findByRole('button', { name: /Claude Sonnet 5\.5/ })
+  expect(screen.getByRole('button', { name: /Gemini 3\.8 Flash/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /Gemini 3\.5 Flash/ })).toBeTruthy()
+  // BrandLogo renders an inline <svg> inside the button rather than a Lucide Cloud icon
+  expect(sonnetBtn.querySelector('svg')).toBeTruthy()
+  expect(sonnetBtn.querySelector('svg.lucide-cloud')).toBeNull()
+
+  fireEvent.click(sonnetBtn)
+  expect(screen.getByRole('button', { name: 'Model: Claude Sonnet 5.5' })).toBeTruthy()
+  fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), { target: { value: 'Hi Claude' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+  expect(onSendMessage).toHaveBeenCalledWith(
+    'Hi Claude', null, 'anthropic', 'claude-sonnet-5-5', [], 'auto', 'research_brief',
+    { reasoning: 'medium', allowCloud: false, imageProvider: 'gemini' }
+  )
+})
+
+it('confirms a successful copy only on the selected code block', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+  vi.stubGlobal('api', { getBackendConnection: async () => { throw new Error('offline') } })
+  const chat: Chat = {
+    id: 'code', title: 'Example', isPinned: false, timestamp: '', provider: null,
+    sessionId: null, threadId: null, messages: [{
+      id: 'reply', sender: 'assistant', timestamp: '',
+      content: ['```yaml', 'name: Atlas', '```', '', '```text', 'Second block', '```'].join('\n')
+    }]
+  }
+  render(<ChatArea activeChat={chat} isSidebarCollapsed={false} setIsSidebarCollapsed={vi.fn()}
+    onSendMessage={vi.fn()} onNewChat={vi.fn()} onTogglePin={vi.fn()}
+    onMessageRevealed={vi.fn()} onStopSending={vi.fn()} />)
+  const [first, second] = screen.getAllByRole('button', { name: 'Copy code' })
+  fireEvent.click(first)
+  expect(await screen.findByRole('button', { name: 'Code copied' })).toBe(first)
+  expect(writeText).toHaveBeenCalledWith('name: Atlas')
+  expect(second.getAttribute('aria-label')).toBe('Copy code')
 })

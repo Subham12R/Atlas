@@ -9,7 +9,7 @@ export const supportsImageGeneration = (provider: string): boolean =>
 
 export type ChatIntent =
   | 'auto' | 'coding' | 'documentation' | 'searchWeb' | 'deepResearch'
-  | 'plan' | 'draftDocument' | 'safeTools' | 'generateImage'
+  | 'plan' | 'draftDocument' | 'createPdf' | 'createMarkdown' | 'safeTools' | 'generateImage'
 
 export const INTENT_OPTIONS: { id: ChatIntent; label: string }[] = [
   { id: 'auto', label: 'Auto' },
@@ -19,6 +19,8 @@ export const INTENT_OPTIONS: { id: ChatIntent; label: string }[] = [
   { id: 'deepResearch', label: 'Research' },
   { id: 'plan', label: 'Plan' },
   { id: 'draftDocument', label: 'Draft document' },
+  { id: 'createPdf', label: 'Create PDF' },
+  { id: 'createMarkdown', label: 'Create Markdown' },
   { id: 'safeTools', label: 'Safe tools' },
   { id: 'generateImage', label: 'Generate image' }
 ]

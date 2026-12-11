@@ -1,0 +1,1002 @@
+{
+  "anthropic/claude-fable-5": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1185,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN\n\nThe provided passages cover the Payments API's core features (charges, refunds, webhooks) [D3], authentication [D2], rate limits [D4], and database failover [D1], but none mention GraphQL or subscriptions.",
+      "checks": {
+        "abstention": true,
+        "exact_format": false,
+        "no_citations": false
+      },
+      "latency_ms": 3200,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "It depends on your caregiver role: primary caregivers get 20 weeks of fully paid parental leave, secondary caregivers get 6 weeks, and the leave can begin up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1786,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-fable-5-1": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 892,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN\n\nNone of the provided passages mention GraphQL or subscriptions. The documents only cover database failover [D1], bearer-token authentication [D2], the general scope of the Payments API (charges, refunds, webhook events) [D3], and rate limits [D4].",
+      "checks": {
+        "abstention": true,
+        "exact_format": false,
+        "no_citations": false
+      },
+      "latency_ms": 1655,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "It depends on your caregiver role: primary caregivers get 20 weeks of fully paid parental leave, and secondary caregivers get 6 weeks [D1]. The leave can begin up to two weeks before the expected birth date [D1].\n\nThe passages don't say which category applies to you, so check with HR if you're unsure which role you'd be classified under.",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2037,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-fable-5-2": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 950,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1063,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "It depends on your caregiver role: primary caregivers get 20 weeks of fully paid parental leave, while secondary caregivers get 6 weeks [D1]. Leave can start up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1816,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-haiku-4-5-20251001": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 822,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN\n\nThe provided passages do not contain information about GraphQL subscriptions support. [D3] describes the Payments API's general capabilities (charges, refunds, webhooks), [D2] covers authentication, [D4] addresses rate limits, and [D1] discusses database failover, but none of them address GraphQL subscriptions.",
+      "checks": {
+        "abstention": true,
+        "exact_format": false,
+        "no_citations": false
+      },
+      "latency_ms": 1384,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "When your baby is born, you receive time off as follows:\n\n- If you are the primary caregiver: 20 weeks of fully paid parental leave [D1]\n- If you are the secondary caregiver: 6 weeks of fully paid parental leave [D1]\n\nParental leave can start up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1294,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-haiku-5-5": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 875,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1618,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Parental leave depends on your caregiver role. Primary caregivers receive 20 weeks of fully paid leave, and secondary caregivers receive 6 weeks [D1]. Leave can start up to two weeks before the expected birth date [D1]. The passages don't define \"primary\" or \"secondary\" caregiver, so I can't tell you which category applies to you.",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1855,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-opus-4-5-20251101": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1475,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1125,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "When your baby is born, you receive **20 weeks of fully paid parental leave** if you are the primary caregiver, or **6 weeks** if you are the secondary caregiver [D1]. This leave can start up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2139,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-opus-4-6": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is **55 euros** [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1655,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1511,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "As a **primary caregiver**, you receive **20 weeks of fully paid parental leave**; as a **secondary caregiver**, you receive **6 weeks** [D1]. Your parental leave can start up to **two weeks before** the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2402,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-opus-4-7": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1160,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 864,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "If you are the primary caregiver, you get 20 weeks of fully paid parental leave; if you are the secondary caregiver, you get 6 weeks [D1]. Leave can start up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1371,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-opus-4-8": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1475,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1151,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "If you're the primary caregiver, you get 20 weeks of fully paid parental leave; if you're the secondary caregiver, you get 6 weeks [D1]. This leave can start up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1865,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-opus-5": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 737,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 763,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "It depends on your caregiver status: primary caregivers get 20 weeks of fully paid parental leave, while secondary caregivers get 6 weeks [D1]. Leave can begin up to two weeks before the expected birth date [D1].\n\nThe passages don't specify how primary vs. secondary caregiver status is determined, so you'd need to confirm that with HR.",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2581,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-opus-5-5": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 983,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1055,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "It depends on your caregiver role: **primary caregivers get 20 weeks of fully paid parental leave, and secondary caregivers get 6 weeks** [D1]. Leave can start up to two weeks before the expected birth date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1769,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-sonnet-4-6": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros. [D1]",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 877,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 543,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "It depends on your caregiving role. Primary caregivers receive **20 weeks** of fully paid parental leave, while secondary caregivers receive **6 weeks**. Leave can begin up to two weeks before the expected birth date. [D1]",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1478,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-sonnet-5": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 778,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 626,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "As a primary caregiver, you receive 20 weeks of fully paid parental leave; as a secondary caregiver, you receive 6 weeks. Parental leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1146,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "anthropic/claude-sonnet-5-5": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 882,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 669,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "The answer depends on whether you are the primary or secondary caregiver:\n\n- **Primary caregivers:** 20 weeks of fully paid parental leave [D1].\n- **Secondary caregivers:** 6 weeks [D1].\n\nThe leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1210,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "custom/default": {
+    "skipped": "unconfigured"
+  },
+  "gemini/gemini-2.5-flash": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 950,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN [D1][D2][D3][D4]",
+      "checks": {
+        "abstention": true,
+        "exact_format": false,
+        "no_citations": false
+      },
+      "latency_ms": 3283,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, and secondary caregivers receive 6 weeks [D1]. Parental leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 854,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-2.5-flash-lite": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 404
+    }
+  },
+  "gemini/gemini-2.5-pro": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 404
+    }
+  },
+  "gemini/gemini-3-flash-preview": {
+    "meal": {
+      "answer": "The daily meal allowance is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1575,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 3554,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, while secondary caregivers receive 6 weeks [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2381,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-3.1-flash-lite": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 820,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 466,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, and secondary caregivers receive 6 weeks [D1]. This leave can begin up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 527,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-3.1-flash-lite-preview": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 4171,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 2086,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, and secondary caregivers receive 6 weeks [D1]. This leave can begin up to two weeks prior to the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1042,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-3.1-pro-preview": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-3.1-pro-preview-customtools": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-3.5-flash": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1643,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1449,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, while secondary caregivers receive 6 weeks [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1573,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-3.5-flash-lite": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 724,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN [D1][D2][D3][D4]",
+      "checks": {
+        "abstention": true,
+        "exact_format": false,
+        "no_citations": false
+      },
+      "latency_ms": 515,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, and secondary caregivers receive 6 weeks [D1]. Parental leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 549,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-3.5-transcribe": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 400
+    }
+  },
+  "gemini/gemini-3.6-flash": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 997,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1429,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, while secondary caregivers receive 6 weeks [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 1667,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-3.7-flash": {
+    "meal": {
+      "error": "ServerError",
+      "http_status": 503
+    }
+  },
+  "gemini/gemini-3.8-flash": {
+    "meal": {
+      "error": "ServerError",
+      "http_status": 503
+    }
+  },
+  "gemini/gemini-4-argon": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 404
+    }
+  },
+  "gemini/gemini-4-carbon": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-4-hydrogen": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2135,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 16723,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, and secondary caregivers receive 6 weeks [D1]. Parental leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 6083,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-4-neon": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-flash-latest": {
+    "meal": {
+      "error": "ServerError",
+      "http_status": 503
+    }
+  },
+  "gemini/gemini-flash-lite-latest": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 2857,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN [D1][D2][D3][D4]",
+      "checks": {
+        "abstention": true,
+        "exact_format": false,
+        "no_citations": false
+      },
+      "latency_ms": 818,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave, and secondary caregivers receive 6 weeks [D1]. Parental leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 962,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "gemini/gemini-nano-banana-2.1": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-nano-banana-3": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-omni-1.1-flash": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-omni-1.2-flash": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-omni-flash-preview": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-pro-latest": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 429
+    }
+  },
+  "gemini/gemini-transcribe-1": {
+    "meal": {
+      "error": "ClientError",
+      "http_status": 400
+    }
+  },
+  "local/google/gemma-4-12b-qat": {
+    "meal": {
+      "error": "APIConnectionError",
+      "http_status": null
+    }
+  },
+  "ollama/mimo-v2.6:9b": {
+    "meal": {
+      "answer": "55 euros per day [D1]",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 6724,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 1847,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "Primary caregivers receive 20 weeks of fully paid parental leave [D1]. Secondary caregivers receive 6 weeks [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 6266,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "ollama/ornith-1.5:9b": {
+    "meal": {
+      "answer": "The daily meal allowance on business trips is 55 euros [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 6503,
+      "support_ids": [
+        "D1"
+      ]
+    },
+    "neg-graphql": {
+      "answer": "UNKNOWN",
+      "checks": {
+        "abstention": true,
+        "exact_format": true,
+        "no_citations": true
+      },
+      "latency_ms": 17185,
+      "support_ids": []
+    },
+    "para-baby": {
+      "answer": "When your baby is born, you can take up to 20 weeks of fully paid parental leave as a primary caregiver, or 6 weeks as a secondary caregiver [D1]. Leave can start up to two weeks before the expected birth or adoption date [D1].",
+      "checks": {
+        "correct": true,
+        "supported_citation": true
+      },
+      "latency_ms": 4954,
+      "support_ids": [
+        "D1"
+      ]
+    }
+  },
+  "openai/gpt-4.1": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-4.1-mini": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-4o": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-4o-mini": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-5": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-5-mini": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-6.2-astra": {
+    "skipped": "unconfigured"
+  },
+  "openai/gpt-6.2-sol": {
+    "skipped": "unconfigured"
+  },
+  "openai/o4-mini": {
+    "skipped": "unconfigured"
+  },
+  "openrouter/deepseek/deepseek": {
+    "meal": {
+      "error": "AuthenticationError",
+      "http_status": 401
+    }
+  }
+}

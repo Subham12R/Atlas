@@ -30,7 +30,7 @@ export type QueueItemProps = ComponentProps<'li'>
 export const QueueItem = ({ className, ...props }: QueueItemProps) => (
   <li
     className={cn(
-      'group flex flex-col gap-1 rounded-md px-3 py-1 text-[11px] transition-colors hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A]',
+      'group flex flex-col gap-1 rounded-md px-3 py-1 text-[11px] transition-colors hover:bg-[#F4F4F5] dark:hover:bg-muted',
       className
     )}
     {...props}
@@ -50,8 +50,8 @@ export const QueueItemIndicator = ({
     className={cn(
       'mt-0.5 inline-block size-2 rounded-full border',
       completed
-        ? 'border-[#9E9D9A]/40 bg-[#9E9D9A]/20 dark:border-[#6E6D6A]/40 dark:bg-[#6E6D6A]/20'
-        : 'border-[#9E9D9A] dark:border-[#6E6D6A]',
+        ? 'border-[#A1A1AA]/40 bg-[#A1A1AA]/20 dark:border-[#71717A]/40 dark:bg-[#71717A]/20'
+        : 'border-[#A1A1AA] dark:border-[#71717A]',
       className
     )}
     {...props}
@@ -71,8 +71,8 @@ export const QueueItemContent = ({
     className={cn(
       'line-clamp-1 grow break-words',
       completed
-        ? 'text-[#9E9D9A]/60 dark:text-[#6E6D6A]/60 line-through'
-        : 'text-[#6E6D6A] dark:text-[#9E9D9A]',
+        ? 'text-[#A1A1AA]/60 dark:text-[#71717A]/60 line-through'
+        : 'text-[#71717A] dark:text-muted-foreground',
       className
     )}
     {...props}
@@ -92,8 +92,8 @@ export const QueueItemDescription = ({
     className={cn(
       'ml-6 text-[10px]',
       completed
-        ? 'text-[#9E9D9A]/50 dark:text-[#6E6D6A]/50 line-through'
-        : 'text-[#6E6D6A] dark:text-[#9E9D9A]',
+        ? 'text-[#A1A1AA]/50 dark:text-[#71717A]/50 line-through'
+        : 'text-[#71717A] dark:text-muted-foreground',
       className
     )}
     {...props}
@@ -111,7 +111,7 @@ export type QueueItemActionProps = Omit<ComponentProps<typeof Button>, 'variant'
 export const QueueItemAction = ({ className, ...props }: QueueItemActionProps) => (
   <Button
     className={cn(
-      'size-auto rounded p-1 text-[#9E9D9A] dark:text-[#6E6D6A] opacity-0 transition-opacity hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] group-hover:opacity-100',
+      'size-auto rounded p-1 text-[#A1A1AA] dark:text-[#71717A] opacity-0 transition-opacity hover:bg-[#F4F4F5] dark:hover:bg-muted hover:text-[#27272A] dark:hover:text-foreground group-hover:opacity-100',
       className
     )}
     size="icon"
@@ -133,7 +133,7 @@ export const QueueItemImage = ({ className, ...props }: QueueItemImageProps) => 
   <img
     alt=""
     className={cn(
-      'h-8 w-8 rounded border border-[#E5E3DF] dark:border-[#2C2C2A] object-cover',
+      'h-8 w-8 rounded border border-[#E4E4E7] dark:border-[#27272A] object-cover',
       className
     )}
     height={32}
@@ -147,7 +147,7 @@ export type QueueItemFileProps = ComponentProps<'span'>
 export const QueueItemFile = ({ children, className, ...props }: QueueItemFileProps) => (
   <span
     className={cn(
-      'flex items-center gap-1 rounded border border-[#E5E3DF] dark:border-[#2C2C2A] bg-[#F1EFEA] dark:bg-[#2C2C2A] px-2 py-1 text-[10px] text-[#2E2E2D] dark:text-[#EAE8E3]',
+      'flex items-center gap-1 rounded border border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-muted px-2 py-1 text-[10px] text-[#27272A] dark:text-foreground',
       className
     )}
     {...props}
@@ -183,7 +183,7 @@ export const QueueSectionTrigger = ({
   <CollapsibleTrigger asChild>
     <button
       className={cn(
-        'group flex w-full items-center justify-between rounded-lg bg-[#F1EFEA]/60 dark:bg-[#2C2C2A]/60 px-3 py-2 text-left text-[11px] font-medium text-[#6E6D6A] dark:text-[#9E9D9A] transition-colors hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A]',
+        'group flex w-full items-center justify-between rounded-lg bg-[#F4F4F5]/60 dark:bg-muted/60 px-3 py-2 text-left text-[11px] font-medium text-[#71717A] dark:text-muted-foreground transition-colors hover:bg-[#F4F4F5] dark:hover:bg-muted',
         className
       )}
       type="button"
@@ -227,7 +227,7 @@ export type QueueProps = ComponentProps<'div'>
 export const Queue = ({ className, ...props }: QueueProps) => (
   <div
     className={cn(
-      'flex flex-col gap-2 rounded-xl border border-[#E5E3DF] dark:border-[#2C2C2A] bg-white dark:bg-[#252523] px-3 pt-2 pb-2',
+      'flex flex-col gap-2 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-card px-3 pt-2 pb-2',
       className
     )}
     {...props}

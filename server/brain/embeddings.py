@@ -47,6 +47,7 @@ class EmbeddingGemma2:
                                  cache_dir=str(models_dir())) for name in _EG2_FILES]
         self._tokenizer = Tokenizer.from_file(paths[0])
         self._tokenizer.enable_truncation(_EG2_MAX_TOKENS)
+        self._pad_id = self._tokenizer.token_to_id("<pad>") or 0
         options = ort.SessionOptions()
         options.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2) // 2))
         self._session = ort.InferenceSession(paths[1], options, providers=["CPUExecutionProvider"])
@@ -57,11 +58,12 @@ class EmbeddingGemma2:
     def _encode(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        safe_texts = [t if t and t.strip() else " " for t in texts]
         out = []
-        for start in range(0, len(texts), 16):
-            encodings = self._tokenizer.encode_batch(texts[start:start + 16])
-            width = max(len(e.ids) for e in encodings)
-            ids = np.array([e.ids + [0] * (width - len(e.ids)) for e in encodings], np.int64)
+        for start in range(0, len(safe_texts), 16):
+            encodings = self._tokenizer.encode_batch(safe_texts[start:start + 16])
+            width = max(1, max(len(e.ids) for e in encodings))
+            ids = np.array([e.ids + [self._pad_id] * (width - len(e.ids)) for e in encodings], np.int64)
             mask = (np.arange(width)[None, :] < np.array([[len(e.ids)] for e in encodings])).astype(np.int64)
             with self._lock:
                 vectors = self._session.run(["sentence_embedding"], {
@@ -92,6 +94,8 @@ class FastEmbedModel:
         self.dim = dim
 
     def embed(self, texts: list[str], titles: list[str] | None = None) -> list[list[float]]:
+        if not texts:
+            return []
         return [v.tolist() for v in self._model.embed(list(texts))]
 
     def embed_one(self, text: str) -> list[float]:

@@ -1,0 +1,18 @@
+{"fixture_version":1,"id":"leave-days","category":"direct","query":"How many days of annual leave do employees get per year?","relevant":["25 days per year"]}
+{"fixture_version":1,"id":"carry-over","category":"direct","query":"How many unused leave days carry over into next year?","relevant":["Up to 5 unused days carry over"]}
+{"fixture_version":1,"id":"sick-note","category":"direct","query":"When do I need a doctor's note for sick leave?","relevant":["longer than three consecutive days"]}
+{"fixture_version":1,"id":"remote-days","category":"direct","query":"How many days per week can I work remotely?","relevant":["up to three days per week"]}
+{"fixture_version":1,"id":"meal","category":"direct","query":"What is the daily meal allowance on business trips?","relevant":["55 euros"]}
+{"fixture_version":1,"id":"rate-limit","category":"direct","query":"What is the API rate limit in live mode?","relevant":["100 requests per second"]}
+{"fixture_version":1,"id":"refund-window","category":"direct","query":"How long after a charge can a refund be issued?","relevant":["within 180 days"]}
+{"fixture_version":1,"id":"webhook-sig","category":"direct","query":"How are webhook events signed?","relevant":["HMAC-SHA256"]}
+{"fixture_version":1,"id":"sev1","category":"direct","query":"What counts as a SEV1 incident?","relevant":["SEV1 means customers cannot pay"]}
+{"fixture_version":1,"id":"failover","category":"direct","query":"How do I fail over the Postgres database?","relevant":["promote the replica"]}
+{"fixture_version":1,"id":"kw-code","category":"keyword","query":"amount_too_small","relevant":["amount_too_small is returned"]}
+{"fixture_version":1,"id":"kw-script","category":"keyword","query":"promote.sh","relevant":["ops/db/promote.sh"]}
+{"fixture_version":1,"id":"para-baby","category":"paraphrase","query":"How much time off do I get when my baby is born?","relevant":["20 weeks of fully paid parental leave"]}
+{"fixture_version":1,"id":"para-duplicate","category":"paraphrase","query":"How do I avoid charging a customer twice if a request is retried?","relevant":["Idempotency-Key header"]}
+{"fixture_version":1,"id":"para-public","category":"paraphrase","query":"How quickly must we tell customers publicly about an outage?","relevant":["within 20 minutes"]}
+{"fixture_version":1,"id":"neg-stock","category":"negative","query":"What is the employee stock option vesting schedule?","relevant":[]}
+{"fixture_version":1,"id":"neg-graphql","category":"negative","query":"Does the API support GraphQL subscriptions?","relevant":[]}
+{"fixture_version":1,"id":"neg-oncall-pay","category":"negative","query":"How much extra are engineers paid for on-call shifts?","relevant":[]}

@@ -42,6 +42,21 @@ NUDGE = ('(Answer directly and concisely from the sources now. Do not list or re
          'instructions, and do not deliberate at length.)')
 
 
+def _fold_system(system: str, messages: list[dict]) -> list[dict]:
+    """Put system text at the top of the first user message instead of a system role."""
+    out = [dict(m) for m in messages]
+    for message in out:
+        if message.get('role') == 'user':
+            content = message['content']
+            if isinstance(content, str):
+                message['content'] = f'[Instructions]\n{system}\n[End instructions]\n\n{content}'
+            else:
+                message['content'] = [{'type': 'text', 'text': f'[Instructions]\n{system}\n[End instructions]'},
+                                      *content]
+            break
+    return out
+
+
 def _nudged(messages: list[dict]) -> list[dict]:
     """Copy of the messages with a brevity nudge on the last user turn."""
     out = [dict(m) for m in messages]
@@ -62,9 +77,13 @@ class OpenAIAdapter(BaseAdapter):
         self._messages: list[dict] = []
         self.debug = debug
         self._reasoning_rejected = False
+        self._system_rejected = False
 
     capabilities = AdapterCapabilities(tool_calls=True, streamed_arguments=True,
-                                       supported_models=('gpt-4o', 'gpt-4o-mini', 'o4-mini'))
+                                       supported_models=('gpt-6.2-astra', 'gpt-6.2-sol',
+                                                         'gpt-5', 'gpt-5-mini',
+                                                         'gpt-4.1', 'gpt-4.1-mini',
+                                                         'gpt-4o', 'gpt-4o-mini', 'o4-mini'))
 
     @staticmethod
     def _turn_messages(messages: list[TurnMessage]) -> list[dict]:
@@ -97,6 +116,15 @@ class OpenAIAdapter(BaseAdapter):
         """Per-provider generation limits; hosted providers use their own defaults."""
         return {}
 
+    def _with_system(self, messages: list[dict]) -> list[dict]:
+        """Chat request messages: the chat system prompt first (never stored in history)."""
+        system = self.chat_system()
+        if not system or (messages and messages[0].get('role') == 'system'):
+            return messages
+        if self._system_rejected:
+            return _fold_system(system, messages)
+        return [{'role': 'system', 'content': system}, *messages]
+
     async def _create(self, **kwargs):
         """One bounded retry without the reasoning parameter if the model rejects it."""
         kwargs = {**self._generation_kwargs(), **kwargs}
@@ -104,6 +132,15 @@ class OpenAIAdapter(BaseAdapter):
         try:
             return await self._client.chat.completions.create(**kwargs, **extra)
         except BadRequestError as error:
+            messages = kwargs.get('messages') or []
+            if (messages and messages[0].get('role') == 'system' and
+                    re.search(r'system', str(error), re.I) and not self._system_rejected):
+                # Some local chat templates (e.g. Gemma's) have no system role: fold it in.
+                self._system_rejected = True
+                logging.getLogger(__name__).warning('%s rejected the system role; folding it in',
+                                                    self.model)
+                return await self._create(**{**kwargs, 'messages': _fold_system(
+                    messages[0]['content'], messages[1:])})
             if not extra or not re.search(r'reason|think|effort', str(error), re.I):
                 raise
             # ponytail: sticky per session; clear it if users switch models mid-session.
@@ -192,7 +229,7 @@ class OpenAIAdapter(BaseAdapter):
 
     async def send(self, prompt: str, images: list[ImageInput] | None = None) -> Reply:
         messages = [*self._messages, {"role": "user", "content": _content(prompt, images)}]
-        resp = await self._create(model=self.model, messages=messages)
+        resp = await self._create(model=self.model, messages=self._with_system(messages))
         message = resp.choices[0].message
         text, inline = split_reasoning(message.content or "")
         if not text.strip():
@@ -228,7 +265,7 @@ class OpenAIAdapter(BaseAdapter):
         self._messages = [*messages, {"role": "assistant", "content": full_text}]
 
     async def _stream_once(self, messages: list[dict], text_chunks: list[str], guard: bool = True):
-        resp = await self._create(model=self.model, messages=messages, stream=True)
+        resp = await self._create(model=self.model, messages=self._with_system(messages), stream=True)
         splitter = ReasoningSplitter()
         watchdog = ThinkingGuard() if guard else None
 

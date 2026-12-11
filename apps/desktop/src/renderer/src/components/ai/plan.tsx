@@ -36,7 +36,14 @@ export type PlanProps = ComponentProps<typeof Collapsible> & {
 export const Plan = ({ className, isStreaming = false, children, ...props }: PlanProps) => (
   <PlanContext.Provider value={{ isStreaming }}>
     <Collapsible data-slot="plan" {...props}>
-      <Card className={cn('shadow-none', className)}>{children}</Card>
+      <Card
+        className={cn(
+          'rounded-2xl border border-black/[0.08] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:border-white/[0.09] dark:bg-card',
+          className
+        )}
+      >
+        {children}
+      </Card>
     </Collapsible>
   </PlanContext.Provider>
 )
@@ -103,8 +110,12 @@ export const PlanContent = (props: PlanContentProps) => (
 
 export type PlanFooterProps = ComponentProps<'div'>
 
-export const PlanFooter = (props: PlanFooterProps) => (
-  <CardFooter data-slot="plan-footer" {...props} />
+export const PlanFooter = ({ className, ...props }: PlanFooterProps) => (
+  <CardFooter
+    data-slot="plan-footer"
+    className={cn('pt-3', className)}
+    {...props}
+  />
 )
 
 export type PlanTriggerProps = ComponentProps<typeof CollapsibleTrigger>
@@ -112,7 +123,7 @@ export type PlanTriggerProps = ComponentProps<typeof CollapsibleTrigger>
 export const PlanTrigger = ({ className, ...props }: PlanTriggerProps) => (
   <CollapsibleTrigger
     className={cn(
-      'flex size-7 items-center justify-center rounded-md text-[#6E6D6A] dark:text-[#9E9D9A] transition-colors hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] cursor-pointer',
+      'flex size-7 items-center justify-center rounded-md text-[#71717A] dark:text-muted-foreground transition-colors hover:bg-[#F4F4F5] dark:hover:bg-muted hover:text-[#27272A] dark:hover:text-foreground cursor-pointer',
       className
     )}
     data-slot="plan-trigger"

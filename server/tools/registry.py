@@ -9,11 +9,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .apps import AppReadInput, AppToolsInput, app_read, app_tools
 from .contracts import ToolContext, ToolResult, ToolRunBudget
 from .web import FetchInput, SearchInput, fetch_page, search_web
 from .local_search import (AttachmentReadInput, AttachmentSearchInput, MemoryInput,
                            memory_search, read_attached_file, search_attached_files)
-from .analysis import CalculatorInput, CompareSourcesInput, calculator, compare_sources
+from .analysis import (CalculatorInput, CompareSourcesInput, DateMathInput, NowInput, calculator,
+                       compare_sources, current_datetime, date_math)
 
 
 class ToolNotFound(ValueError):
@@ -107,5 +109,15 @@ def default_registry() -> ToolRegistry:
                  effect='local_read', description='Calculate basic decimal arithmetic'),
         ToolSpec(name='compare_sources', input_model=CompareSourcesInput,
                  handler=compare_sources, effect='local_read',
-                 description='Compare excerpts from two or three issued public sources')
+                 description='Compare excerpts from two or three issued public sources'),
+        ToolSpec(name='current_datetime', input_model=NowInput, handler=current_datetime,
+                 effect='local_read', description="Get today's date and the current time"),
+        ToolSpec(name='date_math', input_model=DateMathInput, handler=date_math,
+                 effect='local_read', description='Count days between dates, or add days to a date'),
+        ToolSpec(name='app_tools', input_model=AppToolsInput, handler=app_tools,
+                 description="List read-only tools for the user's connected apps (email, calendar, docs)",
+                 timeout_seconds=30),
+        ToolSpec(name='app_read', input_model=AppReadInput, handler=app_read,
+                 description="Read from a connected app with a tool from app_tools; read-only",
+                 timeout_seconds=50, max_output_bytes=128 * 1024),
     ])

@@ -82,6 +82,12 @@ The one place that maps `(provider, model)` + configured keys → a constructed
 `api.py` depends on the factory for construction. A new provider also needs an
 explicit capability entry in `/providers` before the renderer can offer safe tools.
 
+`build_chat_adapter(...)` is what chats use: it sets the chat system prompt from
+`prompts.py` (date, honesty, no-tools, untrusted-context rules; the summarizer gets none)
+and, when alternates exist, wraps the adapter in `adapters/fallback.FallbackAdapter`, which
+retries busy/retired/empty models on the next candidate and reports the switch. Agent runs
+build their system prompt from `prompts.EVIDENCE_RULES` ([S#]/[A#]/[D#]/[M#] citations).
+
 `build_brain(provider, ...)` wraps a freshly built chat adapter in a `Brain`
 backed by process-wide singletons (`get_store()`, `get_embedder()` — one db
 handle, one loaded embedding model). All `BRAIN_*` config is read here.

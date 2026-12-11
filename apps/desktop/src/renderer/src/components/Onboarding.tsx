@@ -208,7 +208,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
       ref={overlayRef}
       className={cn(
         'absolute inset-0 flex flex-col select-none overflow-hidden',
-        step === 1 ? 'bg-transparent' : 'bg-[#FAF9F6] dark:bg-[#171717]',
+        step === 1 ? 'bg-transparent' : 'bg-[#FFFFFF] dark:bg-background',
         isExiting && 'pointer-events-none'
       )}
     >
@@ -229,10 +229,10 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
             className={cn(
               'h-1 rounded-full transition-all duration-300',
               s === step
-                ? 'w-6 bg-[#2E2E2D] dark:bg-white'
+                ? 'w-6 bg-[#27272A] dark:bg-white'
                 : s < step
-                  ? 'w-1.5 bg-[#2E2E2D]/40 dark:bg-white/40'
-                  : 'w-1.5 bg-[#2E2E2D]/15 dark:bg-white/15'
+                  ? 'w-1.5 bg-[#27272A]/40 dark:bg-white/40'
+                  : 'w-1.5 bg-[#27272A]/15 dark:bg-white/15'
             )}
           />
         ))}
@@ -255,7 +255,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
             </h1>
             <p
               data-gsap-line
-              className="font-sans tracking-tight text-lg md:text-2xl text-[#6E6D6A] dark:text-white/60 max-w-xl"
+              className="font-sans tracking-tight text-lg md:text-2xl text-[#71717A] dark:text-white/60 max-w-xl"
             >
               Research, create, and think without interruptions.
             </p>
@@ -266,13 +266,13 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
           <>
             <h1
               data-gsap-line
-              className="text-3xl md:text-5xl font-medium font-sans tracking-tighter text-[#2E2E2D] dark:text-white"
+              className="text-3xl md:text-5xl font-medium font-sans tracking-tighter text-[#27272A] dark:text-white"
             >
               What should we call you?
             </h1>
             <p
               data-gsap-line
-              className="font-sans tracking-tighter md:text-xl text-[#6E6D6A] dark:text-white/60 max-w-4xl"
+              className="font-sans tracking-tighter md:text-xl text-[#71717A] dark:text-white/60 max-w-4xl"
             >
               Add your name and, if you like, a profile picture. Everything stays on this Mac. You
               can set an app password later in Profile.
@@ -322,7 +322,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="2"
-                    className="w-6 h-6 text-[#6E6D6A] dark:text-white/50"
+                    className="w-6 h-6 text-[#71717A] dark:text-white/50"
                   >
                     <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                     <circle cx="12" cy="7" r="4" />
@@ -335,7 +335,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={handleEnterKey}
                 placeholder="Your name"
-                className="w-full h-12 rounded-3xl px-5 text-left text-base bg-black/5 dark:bg-white/10 backdrop-blur-2xl border border-black/10 dark:border-white/20 text-[#2E2E2D] dark:text-white placeholder:text-[#9E9D9A] dark:placeholder:text-white/40 outline-none focus:border-[#2E2E2D]/40 dark:focus:border-white/50 transition-colors"
+                className="w-full h-12 rounded-3xl px-5 text-left text-base bg-black/5 dark:bg-white/10 backdrop-blur-2xl border border-black/10 dark:border-white/20 text-[#27272A] dark:text-white placeholder:text-[#A1A1AA] dark:placeholder:text-white/40 outline-none focus:border-[#27272A]/40 dark:focus:border-white/50 transition-colors"
               />
               <ContinueButton
                 onClick={handleNext}
@@ -356,7 +356,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
           <button
             onClick={handleBack}
             disabled={saving}
-            className="text-[11px] font-medium text-[#9E9D9A] dark:text-white/40 hover:text-[#2E2E2D] dark:hover:text-white/80 transition-colors cursor-pointer disabled:opacity-40 mt-1"
+            className="text-[11px] font-medium text-[#A1A1AA] dark:text-white/40 hover:text-[#27272A] dark:hover:text-white/80 transition-colors cursor-pointer disabled:opacity-40 mt-1"
           >
             Back
           </button>

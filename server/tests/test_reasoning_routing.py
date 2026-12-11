@@ -34,13 +34,22 @@ class ReasoningMappingTests(unittest.TestCase):
         self.assertEqual(auto_level(ExecutionMode.CODING, 'off', False, False), 'off')
 
     def test_anthropic_thinking_raises_max_tokens_above_budget(self):
-        adapter = AnthropicAdapter('key')
+        adapter = AnthropicAdapter('key', model='claude-haiku-4-5-20251001')
         adapter.reasoning = 'high'
         kwargs = adapter._chat_kwargs()
         self.assertEqual(kwargs['thinking'], {'type': 'enabled', 'budget_tokens': 8192})
         self.assertGreater(kwargs['max_tokens'], 8192)
         adapter.reasoning = 'off'
         self.assertNotIn('thinking', adapter._chat_kwargs())
+
+    def test_sonnet_chat_uses_adaptive_thinking_at_the_selected_effort(self):
+        adapter = AnthropicAdapter('key', model='claude-sonnet-5-5')
+        for level in ('low', 'medium', 'high', 'max'):
+            with self.subTest(level=level):
+                adapter.reasoning = level
+                kwargs = adapter._chat_kwargs()
+                self.assertEqual(kwargs['thinking'], {'type': 'adaptive'})
+                self.assertEqual(kwargs['output_config'], {'effort': level})
 
     def test_local_model_that_rejects_reasoning_is_retried_once_without_it(self):
         calls = []

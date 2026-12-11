@@ -1,23 +1,18 @@
-import React, { useEffect, useState } from 'react'
-import { HugeiconsIcon } from '@hugeicons/react'
-import {
-  Add01Icon,
-  Search01Icon,
-  Book02Icon,
-  PinIcon,
-  Message01Icon,
-  SidebarLeftIcon,
-  EllipsisIcon,
-  Cancel01Icon,
-  MoreVerticalIcon,
-  UserIcon,
-  ArrowDown,
-  HelpCircleIcon,
-  LockIcon
-} from '@hugeicons/core-free-icons'
+import React, { useEffect, useMemo, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
+import { AnimatePresence, motion } from 'motion/react'
+import { PinOff, X } from 'lucide-react'
+import AppIcon from '@/assets/icon/icon.png'
+import { GradientAvatar } from '@/components/ui/gradient-avatar'
+import { Kbd } from '@/components/ui/kbd'
+import { RuneIcon, type RuneIconName } from '@/components/ui/rune-icon'
+import type { SettingsPage } from './Profile'
 import { cn } from '@/lib/utils'
+import { spring } from '@/lib/motion'
+import { getConnections } from '@/lib/api'
 import type { Chat } from './ChatArea'
-import { useTheme } from 'next-themes'
+
+type SidebarView = 'chat' | 'library' | 'profile' | 'help'
 
 interface SidebarProps {
   isCollapsed: boolean
@@ -32,8 +27,169 @@ interface SidebarProps {
   onDeleteChat: (id: string) => void
   onRenameChat: (id: string, newTitle: string) => void
   onOpenLibrary: () => void
-  onOpenProfile: () => void
+  onOpenProfile: (page?: SettingsPage) => void
   onOpenHelp: () => void
+  activeView?: SidebarView
+}
+
+/** When a chat was last active: message ids and chat ids carry their creation time. */
+function lastActive(chat: Chat): number {
+  const last = chat.messages[chat.messages.length - 1]
+  const stamp = Number((last?.id ?? chat.id).match(/(\d{12,})/)?.[1])
+  return Number.isFinite(stamp) ? stamp : 0
+}
+
+const GROUPS = [
+  { id: 'today', label: 'Today', color: '#e5484d' },
+  { id: 'yesterday', label: 'Yesterday', color: '#f5a524' },
+  { id: 'week', label: 'Previous 7 days', color: '#30a46c' },
+  { id: 'month', label: 'Previous 30 days', color: '#3e63dd' },
+  { id: 'older', label: 'Older', color: '#8e4ec6' }
+] as const
+
+function groupOf(time: number, now: Date): (typeof GROUPS)[number]['id'] {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const day = 86_400_000
+  if (time >= startOfToday) return 'today'
+  if (time >= startOfToday - day) return 'yesterday'
+  if (time >= startOfToday - 7 * day) return 'week'
+  if (time >= startOfToday - 30 * day) return 'month'
+  return 'older'
+}
+
+const navItem =
+  'relative isolate flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors'
+
+function NavButton({ icon, label, count, active, onClick, kbd }: {
+  icon: RuneIconName
+  label: string
+  count?: number
+  active?: boolean
+  onClick: () => void
+  kbd?: string[]
+}): React.JSX.Element {
+  return (
+    <button type="button" onClick={onClick} aria-current={active ? 'page' : undefined}
+      className={cn(navItem, active
+        ? 'font-medium text-[#18181B] dark:text-foreground'
+        : 'text-[#52525B] hover:bg-black/[0.04] hover:text-[#18181B] dark:text-navigation dark:hover:bg-white/[0.06] dark:hover:text-foreground')}>
+      {active && (
+        <motion.span layoutId="sidebar-active" transition={spring.snappy}
+          className="absolute inset-0 -z-10 rounded-lg bg-black/[0.055] dark:bg-white/[0.08]" />
+      )}
+      <RuneIcon name={icon} size={16} />
+      <span className="flex-1 truncate text-left">{label}</span>
+      {kbd && <Kbd keys={kbd} />}
+      {count !== undefined && count > 0 && (
+        <span className="min-w-5 rounded-full bg-black/[0.06] px-1.5 py-[1px] text-center text-[10.5px] font-medium tabular-nums text-[#52525B] dark:bg-white/[0.08] dark:text-muted-foreground">
+          {count}
+        </span>
+      )}
+    </button>
+  )
+}
+
+function ChatRow({ chat, active, onOpen, onTogglePin, onDelete, onRename }: {
+  chat: Chat
+  active: boolean
+  onOpen: () => void
+  onTogglePin: () => void
+  onDelete: () => void
+  onRename: (title: string) => void
+}): React.JSX.Element {
+  const [menu, setMenu] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [title, setTitle] = useState(chat.title)
+  const save = (): void => {
+    if (title.trim() && title.trim() !== chat.title) onRename(title.trim())
+    setEditing(false)
+  }
+  return (
+    <motion.div layout="position" transition={spring.smooth}
+      className={cn('group relative flex h-8 items-center gap-2 rounded-lg pl-2.5 pr-1 text-[13px] transition-colors',
+        active ? 'bg-black/[0.055] font-medium text-[#18181B] dark:bg-white/[0.08] dark:text-foreground'
+          : 'text-[#52525B] hover:bg-black/[0.04] hover:text-[#18181B] dark:text-navigation dark:hover:bg-white/[0.06] dark:hover:text-foreground')}>
+      {chat.isSending && (
+        <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" title="Response in progress" />
+      )}
+      {editing ? (
+        <input autoFocus value={title} aria-label="Chat title" onChange={(e) => setTitle(e.target.value)} onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') save()
+            if (e.key === 'Escape') setEditing(false)
+          }}
+          className="h-6 min-w-0 flex-1 rounded border border-[#E4E4E7] bg-[#FFFFFF] px-1.5 text-xs outline-none dark:border-[#27272A] dark:bg-card" />
+      ) : (
+        <button type="button" onClick={onOpen} className="min-w-0 flex-1 cursor-pointer truncate text-left">{chat.title}</button>
+      )}
+      <Popover.Root open={menu} onOpenChange={setMenu}>
+        <Popover.Trigger asChild>
+          <button type="button" aria-label={`Actions for ${chat.title}`}
+            className={cn('flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#A1A1AA] hover:bg-[#E2E0DA] hover:text-[#18181B] dark:hover:bg-[#383836] dark:hover:text-foreground',
+              menu ? 'flex' : 'hidden group-hover:flex group-focus-within:flex')}>
+            <RuneIcon name="more" size={14} />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content side="right" align="start" sideOffset={6} className="z-50 outline-none">
+            <motion.div initial={{ opacity: 0, scale: 0.95, x: -4 }} animate={{ opacity: 1, scale: 1, x: 0 }} transition={spring.snappy}
+              className="flex w-36 flex-col rounded-xl border border-[#E4E4E7] bg-[#FFFFFF] p-1 text-xs shadow-lg dark:border-[#27272A] dark:bg-card">
+              {[
+                { icon: chat.isPinned ? null : 'pin' as const, label: chat.isPinned ? 'Unpin' : 'Pin', run: onTogglePin },
+                { icon: 'pencil' as const, label: 'Rename', run: () => { setTitle(chat.title); setEditing(true) } },
+                { icon: 'trash' as const, label: 'Delete', run: onDelete, danger: true }
+              ].map((item) => (
+                <button key={item.label} type="button" onClick={() => { setMenu(false); item.run() }}
+                  className={cn('flex items-center gap-2 rounded-md px-2 py-1.5 text-left font-medium',
+                    item.danger ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
+                      : 'text-[#27272A] hover:bg-[#F4F4F5] dark:text-foreground dark:hover:bg-muted')}>
+                  {item.icon ? <RuneIcon name={item.icon} size={14} /> : <PinOff size={13} />} {item.label}
+                </button>
+              ))}
+            </motion.div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </motion.div>
+  )
+}
+
+function Section({ label, count, open, onToggle, children }: {
+  label: string
+  count: number
+  open: boolean
+  onToggle: () => void
+  children: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <div className="pt-2">
+      <button type="button" onClick={onToggle} aria-expanded={open}
+        className="group flex h-6 w-full cursor-pointer items-center gap-1 rounded-md px-2.5 text-[11px] font-medium text-[#A1A1AA] hover:text-[#52525B] dark:hover:text-muted-foreground">
+        <span className="flex-1 truncate text-left">{label}</span>
+        <span className="tabular-nums opacity-0 transition-opacity group-hover:opacity-100">{count}</span>
+        <motion.span animate={{ rotate: open ? 0 : -90 }} transition={spring.snappy} className="flex opacity-0 transition-opacity group-hover:opacity-100">
+          <RuneIcon name="chevronDown" size={12} />
+        </motion.span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+            transition={spring.smooth} className="overflow-hidden">
+            <div className="space-y-px py-0.5">{children}</div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+function MenuItem({ icon, label, onClick }: { icon: RuneIconName; label: string; onClick: () => void }): React.JSX.Element {
+  return (
+    <button type="button" onClick={onClick}
+      className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[#27272A] hover:bg-[#F4F4F5] dark:text-foreground dark:hover:bg-muted">
+      <RuneIcon name={icon} size={15} className="text-[#71717A] dark:text-muted-foreground" /> {label}
+    </button>
+  )
 }
 
 export default function Sidebar({
@@ -50,680 +206,182 @@ export default function Sidebar({
   onRenameChat,
   onOpenLibrary,
   onOpenProfile,
-  onOpenHelp
+  onOpenHelp,
+  activeView = 'chat'
 }: SidebarProps): React.JSX.Element {
-  const [activeDropdownId, setActiveDropdownId] = useState<string | null>(null)
-  const [showFeatureCard, setShowFeatureCard] = useState(true)
-  const [editingChatId, setEditingChatId] = useState<string | null>(null)
-  const [editTitle, setEditTitle] = useState('')
-  const [showProfileMenu, setShowProfileMenu] = useState(false)
-  // Lock is only offered once the user has set an app password in Profile.
-  const [canLock, setCanLock] = useState(false)
-
-  useEffect(() => {
-    if (showProfileMenu) window.api.hasAppPassword().then(setCanLock, () => setCanLock(false))
-  }, [showProfileMenu])
-  const [isPinnedExpanded, setIsPinnedExpanded] = useState(true)
-  const [isRecentExpanded, setIsRecentExpanded] = useState(true)
   const [isSearchOpen, setIsSearchOpen] = useState(false)
-  const [profile, setProfile] = useState<{ name: string; avatarDataUrl: string | null }>({
-    name: '',
-    avatarDataUrl: null
-  })
-  const { resolvedTheme } = useTheme()
-  const isDark = resolvedTheme === 'dark'
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+  const [showAccount, setShowAccount] = useState(false)
+  const [canLock, setCanLock] = useState(false)
+  const [profile, setProfile] = useState<{ name: string; avatarDataUrl: string | null }>({ name: '', avatarDataUrl: null })
+  const [connected, setConnected] = useState(0)
 
   useEffect(() => {
     const loadProfile = (): void => {
       window.api.getProfile().then(setProfile)
     }
+    const loadConnections = (): void => {
+      getConnections().then((s) => setConnected(s.toolkits.filter((t) => t.connected).length)).catch(() => setConnected(0))
+    }
     loadProfile()
+    loadConnections()
     window.addEventListener('profile:updated', loadProfile)
-    return () => window.removeEventListener('profile:updated', loadProfile)
+    window.addEventListener('connections:updated', loadConnections)
+    return () => {
+      window.removeEventListener('profile:updated', loadProfile)
+      window.removeEventListener('connections:updated', loadConnections)
+    }
   }, [])
 
-  const handleOpenSearch = (): void => {
-    setIsCollapsed(false)
-    setIsSearchOpen(true)
-  }
+  useEffect(() => {
+    if (showAccount) window.api.hasAppPassword().then(setCanLock, () => setCanLock(false))
+  }, [showAccount])
 
-  const handleCloseSearch = (): void => {
+  // ⌘N / Ctrl+N starts a new chat, ⌘K / Ctrl+K searches chats.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return
+      if (e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        onNewChat()
+      } else if (e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setIsCollapsed(false)
+        setIsSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onNewChat, setIsCollapsed])
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return chats.filter((chat) => !q || chat.title.toLowerCase().includes(q))
+  }, [chats, searchQuery])
+  const pinned = filtered.filter((chat) => chat.isPinned)
+  const groups = useMemo(() => {
+    const now = new Date()
+    const byGroup = new Map<string, Chat[]>()
+    for (const chat of filtered.filter((c) => !c.isPinned).sort((a, b) => lastActive(b) - lastActive(a))) {
+      const id = groupOf(lastActive(chat), now)
+      byGroup.set(id, [...(byGroup.get(id) ?? []), chat])
+    }
+    return GROUPS.map((g) => ({ ...g, chats: byGroup.get(g.id) ?? [] })).filter((g) => g.chats.length)
+  }, [filtered])
+
+  const closeSearch = (): void => {
     setIsSearchOpen(false)
     onSearchChange('')
   }
+  const toggle = (id: string): void => setOpenGroups((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }))
+  const searching = searchQuery.trim().length > 0
+  const isMac = navigator.platform.toLowerCase().includes('mac')
+  const mod = isMac ? '⌘' : 'Ctrl'
 
-  const handleSaveRename = (id: string): void => {
-    if (editTitle.trim()) {
-      onRenameChat(id, editTitle.trim())
-    }
-    setEditingChatId(null)
-  }
-
-  // Filter chats by search query
-  const filteredChats = chats.filter((chat) =>
-    chat.title.toLowerCase().includes(searchQuery.toLowerCase())
+  const row = (chat: Chat): React.JSX.Element => (
+    <ChatRow key={chat.id} chat={chat} active={activeView === 'chat' && activeChatId === chat.id}
+      onOpen={() => setActiveChatId(chat.id)} onTogglePin={() => onTogglePin(chat.id)}
+      onDelete={() => onDeleteChat(chat.id)} onRename={(title) => onRenameChat(chat.id, title)} />
   )
-
-  const pinnedChats = filteredChats.filter((chat) => chat.isPinned)
-  const recentChats = filteredChats.filter((chat) => !chat.isPinned)
 
   return (
     <aside
+      aria-label="Sidebar"
       className={cn(
-        'h-full flex flex-col bg-[#FAF9F6] dark:bg-[#171717] text-[#2E2E2D] dark:text-[#EAE8E3] select-none transition-all duration-300 ease-in-out relative z-10 shrink-0',
-        isCollapsed ? 'w-0 overflow-hidden opacity-0 pointer-events-none' : 'w-64'
+        'relative z-10 flex h-full shrink-0 select-none flex-col bg-chrome text-[#27272A] transition-[width,opacity] duration-300 ease-out dark:text-foreground',
+        isCollapsed ? 'pointer-events-none w-0 overflow-hidden opacity-0' : 'w-64'
       )}
     >
-      {/* Sidebar Header: Logo, Title, and Collapse Button */}
-      <div className="h-15 px-4 flex items-center justify-between shrink-0 bg-transparent">
-        <div className="flex items-center gap-1.5 overflow-hidden">
-          {/* Logo inline with text */}
-
-          {!isCollapsed && (
-            <span className="font-medium text-lg  font-sans tracking-tighter text-[#2E2E2D] dark:text-[#EAE8E3] transition-opacity duration-300">
-              Menu
-            </span>
-          )}
+      {/* Brand */}
+      <div className="flex h-14 shrink-0 items-center justify-between px-3.5">
+        <div className="flex items-center gap-2">
+          <img src={AppIcon} alt="" className="h-7 w-7 rounded-[8px]" draggable={false} />
+          <span className="text-[15px] font-semibold tracking-tight">Atlas</span>
         </div>
 
-        {!isCollapsed && (
-          <button
-            onClick={() => setIsCollapsed(true)}
-            className="p-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer"
-            title="Collapse Sidebar"
-          >
-            <HugeiconsIcon icon={SidebarLeftIcon} size={16} />
-          </button>
-        )}
       </div>
 
-      {/* Navigation Buttons Group: Left-aligned list */}
-      <div className="px-2 pt-2 shrink-0 space-y-1.5">
-        {/* New Chat Button */}
-        {isCollapsed ? (
-          <button
-            onClick={onNewChat}
-            className="w-10 h-10 mx-auto rounded-lg text-[#2E2E2D] dark:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] flex items-center justify-center transition-colors cursor-pointer"
-            title="New Chat"
-          >
-            <HugeiconsIcon icon={Add01Icon} size={18} />
-          </button>
-        ) : (
-          <button
-            onClick={onNewChat}
-            className="w-full h-9 rounded-lg text-[#2E2E2D] dark:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] px-3 flex items-center justify-between font-medium text-sm tracking-tight transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5  ">
-              <HugeiconsIcon
-                icon={Add01Icon}
-                size={16}
-                className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-              />
-              New Chat
-            </span>
-          </button>
-        )}
-
-        {/* Search: a button that turns into an inline search input */}
-        {isCollapsed ? (
-          <button
-            onClick={handleOpenSearch}
-            className="w-10 h-10 mx-auto rounded-lg text-[#2E2E2D] dark:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] flex items-center justify-center transition-colors cursor-pointer"
-            title="Search"
-          >
-            <HugeiconsIcon icon={Search01Icon} size={18} />
-          </button>
-        ) : isSearchOpen ? (
-          <div className="w-full h-9 rounded-lg px-3 flex items-center gap-1.5 bg-[#F1EFEA] dark:bg-[#2C2C2A]">
-            <HugeiconsIcon
-              icon={Search01Icon}
-              size={16}
-              className="text-[#6E6D6A] dark:text-[#9E9D9A] shrink-0"
-            />
-            <input
-              autoFocus
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') handleCloseSearch()
-              }}
-              placeholder="Search chats..."
-              className="flex-1 min-w-0 bg-transparent outline-none text-sm font-medium text-[#2E2E2D] dark:text-[#EAE8E3] placeholder:text-[#9E9D9A] placeholder:font-normal"
-            />
-            <button
-              onClick={handleCloseSearch}
-              className="shrink-0 text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer"
-              title="Close search"
-            >
-              <HugeiconsIcon icon={Cancel01Icon} size={14} />
+      {/* Navigation */}
+      <nav aria-label="Main" className="shrink-0 space-y-0.5 px-2 pt-1">
+        <NavButton icon="glassEdit" label="New chat" kbd={[mod, 'N']} onClick={onNewChat} />
+        {isSearchOpen ? (
+          <div className="flex h-8 items-center gap-2 rounded-lg bg-[#F4F4F5] px-2.5 dark:bg-muted">
+            <RuneIcon name="glassSearch" size={14} />
+            <input autoFocus value={searchQuery} onChange={(e) => onSearchChange(e.target.value)} aria-label="Search chats"
+              onKeyDown={(e) => { if (e.key === 'Escape') closeSearch() }} placeholder="Search chats…"
+              className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[#A1A1AA]" />
+            <button type="button" onClick={closeSearch} aria-label="Close search" className="text-[#A1A1AA] hover:text-[#27272A] dark:hover:text-foreground">
+              <X size={13} />
             </button>
           </div>
         ) : (
-          <button
-            onClick={handleOpenSearch}
-            className="w-full h-9 rounded-lg text-[#2E2E2D] dark:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] px-3 flex items-center justify-between font-medium text-sm tracking-tight transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5">
-              <HugeiconsIcon
-                icon={Search01Icon}
-                size={16}
-                className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-              />
-              Search
-            </span>
-          </button>
+          <NavButton icon="glassSearch" label="Search chats" kbd={[mod, 'K']} onClick={() => setIsSearchOpen(true)} />
         )}
+        <NavButton icon="glassBubble" label="Chats" active={activeView === 'chat'} count={chats.length}
+          onClick={() => (activeChatId ? setActiveChatId(activeChatId) : onNewChat())} />
+        <NavButton icon="glassArchive" label="My Library" active={activeView === 'library'} onClick={onOpenLibrary} />
+        <NavButton icon="glassLink" label="Connections" count={connected} active={false} onClick={() => onOpenProfile('connections')} />
+      </nav>
 
-        {/* Library Button */}
-        {isCollapsed ? (
-          <button
-            onClick={onOpenLibrary}
-            className="w-10 h-10 mx-auto rounded-lg text-[#2E2E2D] dark:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] flex items-center justify-center transition-colors cursor-pointer"
-            title="Library"
-          >
-            <HugeiconsIcon icon={Book02Icon} size={18} />
-          </button>
-        ) : (
-          <button
-            onClick={onOpenLibrary}
-            className="w-full h-9 rounded-lg text-[#2E2E2D] dark:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] px-3 flex items-center font-medium text-sm tracking-tight transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5">
-              <HugeiconsIcon
-                icon={Book02Icon}
-                size={16}
-                className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-              />
-              Library
-            </span>
-          </button>
+      {/* Chats */}
+      <div className="no-scrollbar mt-3 min-h-0 flex-1 overflow-y-auto px-2 pb-24">
+        <p className="px-2.5 pb-1 text-[12.5px] text-[#A1A1AA]">
+          {searching ? `Results · ${filtered.length}` : 'All chats'}
+        </p>
+        {pinned.length > 0 && (
+          <Section label="Pinned" count={pinned.length}
+            open={searching || (openGroups.pinned ?? true)} onToggle={() => toggle('pinned')}>
+            {pinned.map(row)}
+          </Section>
+        )}
+        {groups.map((group) => (
+          <Section key={group.id} label={group.label} count={group.chats.length}
+            open={searching || (openGroups[group.id] ?? true)} onToggle={() => toggle(group.id)}>
+            {group.chats.map(row)}
+          </Section>
+        ))}
+        {filtered.length === 0 && (
+          <p className="px-2.5 py-2 text-xs text-[#A1A1AA]">{searching ? 'No chats match.' : 'No chats yet.'}</p>
         )}
       </div>
 
-      {/* Scrollable chat lists container (Non-scrolling wrapper) */}
-      <div className="flex-1 flex flex-col min-h-0 px-3 pt-8 pb-4 space-y-5">
-        {/* Pinned Section */}
-        {(!isCollapsed || pinnedChats.length > 0) && (
-          <div className="flex flex-col min-h-0 shrink-0 space-y-1">
-            {!isCollapsed && (
-              <div
-                onClick={() => setIsPinnedExpanded(!isPinnedExpanded)}
-                className="px-2 flex items-center justify-between text-[12px] font-medium text-[#9E9D9A] tracking-tighter select-none mb-1 cursor-pointer hover:text-[#2E2E2D] dark:hover:text-white transition-colors group/header"
-              >
-                <div className="flex items-center gap-1.5">
-                  <HugeiconsIcon
-                    icon={ArrowDown}
-                    size={10}
-                    className={cn(
-                      'transition-transform duration-200 text-[#9E9D9A] group-hover/header:text-[#2E2E2D] dark:group-hover/header:text-white',
-                      !isPinnedExpanded && '-rotate-90'
-                    )}
-                  />
-                  <span className="font-sans">Pinned</span>
+      {/* Account */}
+      <div className="absolute inset-x-0 bottom-0 z-20 p-2.5">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-t from-chrome via-chrome/90 to-transparent" />
+        <Popover.Root open={showAccount} onOpenChange={setShowAccount}>
+          <Popover.Trigger asChild>
+            <button type="button" aria-label="Account and settings"
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]">
+              <GradientAvatar name={profile.name || 'Atlas'} src={profile.avatarDataUrl} size={30} />
+              <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{profile.name || 'Your profile'}</span>
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content side="top" align="start" sideOffset={8} className="z-50 outline-none">
+              <motion.div initial={{ opacity: 0, y: 6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring.snappy}
+                className="flex w-56 flex-col rounded-2xl border border-[#E4E4E7] bg-white p-1.5 text-[13px] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:border-[#27272A] dark:bg-card">
+                <div className="flex items-center gap-2 px-2.5 py-1.5 text-[12.5px] text-[#A1A1AA]">
+                  <RuneIcon name="glassPerson" size={14} />
+                  <span className="truncate">{profile.name || 'Local profile'}</span>
                 </div>
-                <span className="text-[9px] bg-[#EAE8E3] dark:bg-[#2C2C2A] text-[#6E6D6A] dark:text-[#9E9D9A] px-1 rounded-sm font-normal">
-                  {pinnedChats.length}
-                </span>
-              </div>
-            )}
-
-            {isPinnedExpanded && (
-              <div
-                className={cn(
-                  'space-y-0.5 max-h-[160px] min-h-0 pr-0.5',
-                  activeDropdownId ? 'overflow-visible' : 'overflow-y-auto no-scrollbar'
-                )}
-              >
-                {pinnedChats.map((chat) => (
-                  <div
-                    key={chat.id}
-                    className={cn(
-                      'group relative flex items-center rounded-lg text-sm transition-all cursor-pointer',
-                      isCollapsed ? 'justify-center h-10' : 'h-8 px-3 gap-1.5',
-                      activeChatId === chat.id
-                        ? 'bg-[#EAE8E3] dark:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] font-medium'
-                        : 'text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A]/50'
-                    )}
-                    onClick={() => setActiveChatId(chat.id)}
-                  >
-                    <HugeiconsIcon
-                      icon={PinIcon}
-                      size={14}
-                      className={cn(
-                        'shrink-0',
-                        activeChatId === chat.id
-                          ? 'text-[#2E2E2D] dark:text-[#EAE8E3]'
-                          : 'text-[#9E9D9A] dark:text-[#6E6D6A]'
-                      )}
-                    />
-                    {chat.isSending && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" title="Response in progress" />}
-                    {!isCollapsed &&
-                      (editingChatId === chat.id ? (
-                        <input
-                          value={editTitle}
-                          onChange={(e) => setEditTitle(e.target.value)}
-                          onBlur={() => handleSaveRename(chat.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveRename(chat.id)
-                            if (e.key === 'Escape') setEditingChatId(null)
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          className="text-xs font-medium text-[#2E2E2D] dark:text-[#EAE8E3] bg-[#FAF9F6] dark:bg-[#252523] border border-[#E5E3DF] dark:border-[#2C2C2A] rounded px-1.5 py-0.5 outline-hidden w-[70%] font-sans"
-                          autoFocus
-                        />
-                      ) : (
-                        <span className="truncate pr-8 w-full">{chat.title}</span>
-                      ))}
-
-                    {/* Actions Dropdown (Triple vertical dots) */}
-                    {!isCollapsed && (
-                      <div className="absolute right-2 top-1.5 flex items-center">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setActiveDropdownId(activeDropdownId === chat.id ? null : chat.id)
-                          }}
-                          className={cn(
-                            'p-0.5 rounded hover:bg-[#EAE8E3] dark:hover:bg-[#2C2C2A] text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer',
-                            activeDropdownId === chat.id ? 'flex' : 'hidden group-hover:flex'
-                          )}
-                          title="Chat actions"
-                        >
-                          <HugeiconsIcon icon={MoreVerticalIcon} size={12} />
-                        </button>
-
-                        {activeDropdownId === chat.id && (
-                          <>
-                            <div
-                              className="fixed inset-0 z-40 cursor-default"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setActiveDropdownId(null)
-                              }}
-                            />
-                            <div
-                              className="absolute right-0 top-6 w-28 rounded-lg border border-[#E5E3DF] dark:border-[#2C2C2A] bg-[#FAF9F6] dark:bg-[#252523] shadow-md p-1 z-50 flex flex-col text-left text-[11px]"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onTogglePin(chat.id)
-                                  setActiveDropdownId(null)
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-1.5 cursor-pointer font-medium"
-                              >
-                                <HugeiconsIcon
-                                  icon={PinIcon}
-                                  size={12}
-                                  className="fill-[#2E2E2D] dark:fill-[#EAE8E3] text-[#2E2E2D] dark:text-[#EAE8E3]"
-                                />
-                                <span className="text-xs font-semibold">Unpin</span>
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setEditingChatId(chat.id)
-                                  setEditTitle(chat.title)
-                                  setActiveDropdownId(null)
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-1.5 cursor-pointer font-medium"
-                              >
-                                <HugeiconsIcon
-                                  icon={EllipsisIcon}
-                                  size={12}
-                                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                                />
-                                <span className="text-xs font-semibold">Rename</span>
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onDeleteChat(chat.id)
-                                  setActiveDropdownId(null)
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-[#441C1A] text-red-600 dark:text-[#F87171] flex items-center gap-1.5 cursor-pointer font-medium"
-                              >
-                                <HugeiconsIcon
-                                  icon={Cancel01Icon}
-                                  size={12}
-                                  className="text-red-600 dark:text-[#F87171]"
-                                />
-                                <span className="text-xs font-semibold">Delete</span>
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                {[
+                  { icon: 'glassSettings' as const, label: 'Settings', run: () => onOpenProfile('account') },
+                  { icon: 'glassServer' as const, label: 'Models', run: () => onOpenProfile('models') },
+                  { icon: 'glassLink' as const, label: 'Connected apps', run: () => onOpenProfile('connections') },
+                  { icon: 'glassQuestion' as const, label: 'Help', run: onOpenHelp }
+                ].map((item) => (
+                  <MenuItem key={item.label} icon={item.icon} label={item.label} onClick={() => { setShowAccount(false); item.run() }} />
                 ))}
-                {!isCollapsed && pinnedChats.length === 0 && (
-                  <div className="px-3 py-2 text-[11px] text-[#9E9D9A] italic">No pinned chats</div>
+                {canLock && (
+                  <>
+
+                    <MenuItem icon="glassLock" label="Lock Atlas" onClick={() => { setShowAccount(false); window.dispatchEvent(new Event('app:lock')) }} />
+                  </>
                 )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Recent Chats Section */}
-        {(!isCollapsed || recentChats.length > 0) && (
-          <div className="flex-1 flex flex-col min-h-0 space-y-1">
-            {!isCollapsed && (
-              <div
-                onClick={() => setIsRecentExpanded(!isRecentExpanded)}
-                className="px-2 flex items-center justify-between text-[12px] font-medium text-[#9E9D9A] tracking-tighter select-none mb-1 cursor-pointer hover:text-[#2E2E2D] dark:hover:text-white transition-colors group/header"
-              >
-                <div className="flex items-center gap-1.5">
-                  <HugeiconsIcon
-                    icon={ArrowDown}
-                    size={10}
-                    className={cn(
-                      'transition-transform duration-200 text-[#9E9D9A] group-hover/header:text-[#2E2E2D] dark:group-hover/header:text-white',
-                      !isRecentExpanded && '-rotate-90'
-                    )}
-                  />
-                  <span className="font-sans">Recent Chats</span>
-                </div>
-              </div>
-            )}
-
-            {isRecentExpanded && (
-              <div
-                className={cn(
-                  'flex-1 space-y-0.5 min-h-0 pr-0.5',
-                  activeDropdownId ? 'overflow-visible' : 'overflow-y-auto no-scrollbar'
-                )}
-              >
-                {recentChats.map((chat) => (
-                  <div
-                    key={chat.id}
-                    className={cn(
-                      'group relative flex items-center rounded-lg text-sm transition-all cursor-pointer',
-                      isCollapsed ? 'justify-center h-10' : 'h-8 px-3 gap-1.5',
-                      activeChatId === chat.id
-                        ? 'bg-[#EAE8E3] dark:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] font-medium'
-                        : 'text-[#6E6D6A] dark:text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A]/50'
-                    )}
-                    onClick={() => setActiveChatId(chat.id)}
-                  >
-                    <HugeiconsIcon
-                      icon={Message01Icon}
-                      size={14}
-                      className="shrink-0 text-[#9E9D9A] group-hover:text-[#2E2E2D] dark:text-[#6E6D6A] dark:group-hover:text-[#EAE8E3]"
-                    />
-                    {chat.isSending && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" title="Response in progress" />}
-                    {!isCollapsed &&
-                      (editingChatId === chat.id ? (
-                        <input
-                          value={editTitle}
-                          onChange={(e) => setEditTitle(e.target.value)}
-                          onBlur={() => handleSaveRename(chat.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveRename(chat.id)
-                            if (e.key === 'Escape') setEditingChatId(null)
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          className="text-xs font-medium text-[#2E2E2D] dark:text-[#EAE8E3] bg-[#FAF9F6] dark:bg-[#252523] border border-[#E5E3DF] dark:border-[#2C2C2A] rounded px-1.5 py-0.5 outline-hidden w-[70%] font-sans"
-                          autoFocus
-                        />
-                      ) : (
-                        <span className="truncate pr-8 w-full">{chat.title}</span>
-                      ))}
-
-                    {/* Actions Dropdown (Triple vertical dots) */}
-                    {!isCollapsed && (
-                      <div className="absolute right-2 top-1.5 flex items-center">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setActiveDropdownId(activeDropdownId === chat.id ? null : chat.id)
-                          }}
-                          className={cn(
-                            'p-0.5 rounded hover:bg-[#EAE8E3] dark:hover:bg-[#2C2C2A] text-[#9E9D9A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] transition-colors cursor-pointer',
-                            activeDropdownId === chat.id ? 'flex' : 'hidden group-hover:flex'
-                          )}
-                          title="Chat actions"
-                        >
-                          <HugeiconsIcon icon={MoreVerticalIcon} size={12} />
-                        </button>
-
-                        {activeDropdownId === chat.id && (
-                          <>
-                            <div
-                              className="fixed inset-0 z-40 cursor-default"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setActiveDropdownId(null)
-                              }}
-                            />
-                            <div
-                              className="absolute right-0 top-6 w-30 rounded-lg border border-[#E5E3DF] dark:border-[#2C2C2A] bg-[#FAF9F6] dark:bg-[#252523] shadow-md p-1 z-50 flex flex-col text-left text-[11px]"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onTogglePin(chat.id)
-                                  setActiveDropdownId(null)
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-3.5 cursor-pointer font-medium"
-                              >
-                                <HugeiconsIcon
-                                  icon={PinIcon}
-                                  size={12}
-                                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                                />
-                                <span className="text-xs font-semibold">Pin Chat</span>
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setEditingChatId(chat.id)
-                                  setEditTitle(chat.title)
-                                  setActiveDropdownId(null)
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-3.5 cursor-pointer font-medium"
-                              >
-                                <HugeiconsIcon
-                                  icon={EllipsisIcon}
-                                  size={12}
-                                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                                />
-                                <span className="text-xs font-semibold">Rename</span>
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onDeleteChat(chat.id)
-                                  setActiveDropdownId(null)
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-[#441C1A] text-red-600 dark:text-[#F87171] flex items-center gap-3.5 cursor-pointer font-medium"
-                              >
-                                <HugeiconsIcon
-                                  icon={Cancel01Icon}
-                                  size={12}
-                                  className="text-red-600 dark:text-[#F87171]"
-                                />
-                                <span className="text-xs font-semibold">Delete</span>
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                {!isCollapsed && recentChats.length === 0 && (
-                  <div className="px-3 py-2 text-[11px] text-[#9E9D9A] italic">No recent chats</div>
-                )}
-                {/* Spacer to scroll past the absolute floating profile card and optional feature card */}
-                <div
-                  className={cn('shrink-0', showFeatureCard && !isCollapsed ? 'h-44' : 'h-16')}
-                />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Floating card for new feature */}
-      {!isCollapsed && showFeatureCard && (
-        <div
-          className={cn(
-            'absolute left-3 right-3 bg-[#FAF9F6] dark:bg-[#252523] border-2 border-[#E5E3DF] dark:border-[#2C2C2A] rounded-xl p-3.5 shadow-sm flex flex-col gap-1.5 transition-all duration-300 ease-in-out',
-            showProfileMenu ? 'bottom-50 z-30' : 'bottom-24 z-10'
-          )}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-sans tracking-tighter font-medium text-[#6E6D6A] dark:text-[#9E9D9A]">
-              New Feature
-            </span>
-            <button
-              onClick={() => setShowFeatureCard(false)}
-              className="p-1 rounded-md text-[#9E9D9A] dark:text-[#6E6D6A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#EAE8E3]/60 dark:hover:bg-[#2C2C2A]/60 transition-colors cursor-pointer flex items-center justify-center shrink-0"
-              title="Dismiss"
-            >
-              <HugeiconsIcon icon={Cancel01Icon} size={11} />
-            </button>
-          </div>
-          <h4 className="text-sm font-bold text-[#2E2E2D] dark:text-[#EAE8E3]">Web research</h4>
-          <p className="text-[12px] text-[#6E6D6A] dark:text-[#9E9D9A] leading-relaxed">
-            Research plans up to 3 web queries and reads up to 3 public pages. Results can be
-            incomplete; workspace nodes and report collections are not implemented.
-          </p>
-        </div>
-      )}
-
-      {/* Account Section at the Bottom: Floating with progressive linear blur backdrop */}
-      <div className="absolute bottom-0 left-0 right-0 h-24 z-20 flex items-end p-3 pb-4">
-        {/* Progressive linear blur gradient background layer */}
-        <div
-          className="absolute inset-0 pointer-events-none -z-10"
-          style={{
-            backdropFilter: 'blur(14px)',
-            WebkitBackdropFilter: 'blur(14px)',
-            maskImage: 'linear-gradient(to top, black 25%, transparent 100%)',
-            WebkitMaskImage: 'linear-gradient(to top, black 25%, transparent 100%)',
-            background: `linear-gradient(to top, ${isDark ? '#1C1C1A' : '#F9F8F6'} 25%, transparent 100%)`
-          }}
-        />
-
-        {showProfileMenu && !isCollapsed && (
-          <>
-            <div
-              className="fixed inset-0 z-40 cursor-default"
-              onClick={(e) => {
-                e.stopPropagation()
-                setShowProfileMenu(false)
-              }}
-            />
-            <div
-              className="absolute bottom-16 left-3 right-3 z-50 bg-[#FAF9F6] dark:bg-[#252523] border border-[#E5E3DF] dark:border-[#2C2C2A] rounded-xl p-1 shadow-md flex flex-col text-left text-[11px] animate-in fade-in-0 slide-in-from-bottom-2 duration-150"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                onClick={() => {
-                  setShowProfileMenu(false)
-                  onOpenProfile()
-                }}
-                className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-2.5 cursor-pointer font-medium text-xs"
-              >
-                <HugeiconsIcon
-                  icon={UserIcon}
-                  size={13}
-                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                />
-                <span>Profile</span>
-              </button>
-              <button
-                onClick={() => {
-                  setShowProfileMenu(false)
-                  onOpenHelp()
-                }}
-                className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-2.5 cursor-pointer font-medium text-xs"
-              >
-                <HugeiconsIcon
-                  icon={HelpCircleIcon}
-                  size={13}
-                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                />
-                <span>Help</span>
-              </button>
-              {canLock && (
-                <>
-                  <div className="h-px bg-[#E5E3DF] dark:bg-[#2C2C2A] my-0.5" />
-                  <button
-                    onClick={() => {
-                      setShowProfileMenu(false)
-                      // Stay signed in; the lock screen only asks for the app password.
-                      window.dispatchEvent(new Event('app:lock'))
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md hover:bg-[#F1EFEA] dark:hover:bg-[#2C2C2A] text-[#2E2E2D] dark:text-[#EAE8E3] flex items-center gap-2.5 cursor-pointer font-medium text-xs"
-                  >
-                    <HugeiconsIcon
-                      icon={LockIcon}
-                      size={13}
-                      className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                    />
-                    <span>Lock Atlas</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </>
-        )}
-
-        <div
-          onClick={() => {
-            if (!isCollapsed) setShowProfileMenu(!showProfileMenu)
-          }}
-          className={cn(
-            'w-full flex items-center justify-between rounded-lg transition-colors p-1.5 cursor-pointer',
-            isCollapsed
-              ? 'justify-center hover:bg-[#F1EFEA]/80 dark:hover:bg-[#2C2C2A]/80'
-              : 'hover:bg-[#F1EFEA]/80 dark:hover:bg-[#2C2C2A]/80'
-          )}
-        >
-          <div className="flex items-center gap-1.5 overflow-hidden bg-transparent">
-            {/* Avatar */}
-            <div className="w-8 h-8 rounded-md bg-[#eae8e309] border-2 border-[#E5E3DF] dark:border-[#2C2C2A] flex items-center justify-center overflow-hidden shrink-0 select-none">
-              {profile.avatarDataUrl ? (
-                <img
-                  src={profile.avatarDataUrl}
-                  alt="Profile"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <HugeiconsIcon
-                  icon={UserIcon}
-                  size={18}
-                  className="text-[#6E6D6A] dark:text-[#9E9D9A]"
-                />
-              )}
-            </div>
-            {!isCollapsed && (
-              <div className="flex flex-col text-left truncate leading-tight select-none">
-                <span className="text-sm font-semibold text-[#2E2E2D] dark:text-[#EAE8E3] truncate font-sans">
-                  {profile.name || 'Profile'}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {!isCollapsed && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                setShowProfileMenu(!showProfileMenu)
-              }}
-              className="p-1 rounded-md text-[#9E9D9A] dark:text-[#6E6D6A] hover:text-[#2E2E2D] dark:hover:text-[#EAE8E3] hover:bg-[#EAE8E3]/60 dark:hover:bg-[#2C2C2A]/60 transition-colors cursor-pointer"
-              title="Settings"
-            >
-              <HugeiconsIcon icon={EllipsisIcon} size={14} />
-            </button>
-          )}
-        </div>
+              </motion.div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
     </aside>
   )

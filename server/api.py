@@ -14,10 +14,13 @@ Run: set ATLAS_API_TOKEN in both development processes, then start uvicorn.
 """
 from __future__ import annotations
 
+import connections
 import asyncio
+import hashlib
 import os
 import re
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -37,6 +40,10 @@ import imagegen
 import voice
 import websearch
 import free_search_setup
+import tool_support
+import model_deploy
+import model_hub
+import doc_studio
 from adapters.base import ImageInput
 from adapters.openai_adapter import OpenAIAdapter, DEFAULT_MODEL as OPENAI_DEFAULT_MODEL
 from adapters.anthropic_adapter import AnthropicAdapter, DEFAULT_MODEL as ANTHROPIC_DEFAULT_MODEL
@@ -48,7 +55,7 @@ from tools.registry import ToolDenied, ToolNotFound
 from agents.runner import run_selected
 from factory import (ANON_OK, BRAIN_ENABLED, BRAIN_TOPK, IMAGE_GEN_MODELS,
                      IMAGE_GEN_PROVIDERS, MODELS, PROVIDERS, AuthMissing,
-                     build_adapter, build_brain, embedder_status, get_embedder, get_store,
+                     build_adapter, build_brain, build_chat_adapter, embedder_status, get_embedder, get_store,
                      start_embedder)
 from policy import ExecutionMode, ExecutionPolicy, ModelCandidate
 from routing import is_loopback_endpoint
@@ -88,12 +95,14 @@ async def lifespan(app: FastAPI):
     yield
     if backfill is not None:
         backfill.cancel()
+        await asyncio.gather(backfill, return_exceptions=True)
     for adapter, _ in SESSIONS.values():
         try:
             await adapter.close()
         except Exception:
             pass
     SESSIONS.clear()
+    await model_deploy.stop_mlx_server()
 
 
 app = FastAPI(title="Atlas API", version="1.0", lifespan=lifespan)
@@ -142,6 +151,7 @@ class TurnRouteRequest(BaseModel):
     agent_mode: Literal['chat', 'search_web', 'research', 'plan', 'write', 'draft', 'tools'] = 'chat'
     # The previous assistant turn searched the web, so a short follow-up should too.
     follows_search: bool = False
+    has_attachments: bool = False
 
 
 _CLOUD_ORDER = ('openai', 'anthropic', 'gemini', 'openrouter', 'custom')  # Stable; no quality/price claims.
@@ -149,10 +159,18 @@ _TOOL_CAPABILITIES = {'openai': OpenAIAdapter.capabilities, 'anthropic': Anthrop
                       'gemini': GeminiAdapter.capabilities}
 
 
+def _tool_capable(provider: str, model: str) -> bool:
+    if provider == 'local':
+        return tool_support.local_tool_calls(_local_base_url(), model)
+    if provider == 'openrouter':
+        return tool_support.openrouter_tool_calls(model)
+    tools = _TOOL_CAPABILITIES.get(provider)
+    return bool(tools and tools.tool_calls and (not tools.supported_models or model in tools.supported_models))
+
+
 def _candidate(provider: str, model: str, is_local: bool) -> ModelCandidate:
     capabilities = {'research', 'coding', 'documentation'}
-    tools = _TOOL_CAPABILITIES.get(provider)
-    if tools and tools.tool_calls and (not tools.supported_models or model in tools.supported_models):
+    if _tool_capable(provider, model):
         capabilities.add('tools')
     return ModelCandidate(provider, model, frozenset(capabilities), is_local)
 
@@ -192,13 +210,22 @@ async def route_turn(body: TurnRouteRequest):
             r'(embedding|embed-|unlimited-ocr|\bocr\b)', model, re.I)]
     cloud = ([preference[0]] if cloud_preference else
              _CLOUD_ORDER if body.allow_cloud and not preference else ())
-    candidates += [_candidate(provider, _cloud_default(provider), False) for provider in cloud
-                   if _cloud_configured(provider)]
+    candidates += [
+        _candidate(
+            provider,
+            preference[1] if (cloud_preference and preference[1]) else _cloud_default(provider),
+            False,
+        )
+        for provider in cloud
+        if _cloud_configured(provider)
+    ]
     return auto_route_turn(body.prompt, body.mode, body.agent_mode, candidates,
                            ExecutionPolicy(allow_cloud=cloud_preference or body.allow_cloud),
                            preference, body.reasoning,
                            websearch.available(credentials_store.get_value(TAVILY_KEY)),
-                           body.follows_search)
+                           body.follows_search,
+                           apps_configured=bool(connections.api_key()),
+                           has_attachments=body.has_attachments)
 
 
 class SessionCreate(BaseModel):
@@ -366,7 +393,7 @@ def _build(provider: str, anonymous: bool, model: str | None, thread_id: str | N
     try:
         if BRAIN_ENABLED:
             return build_brain(provider, anonymous, model, thread_id)
-        return build_adapter(provider, anonymous, model)
+        return build_chat_adapter(provider, anonymous, model)
     except AuthMissing as e:
         raise HTTPException(400, str(e))
     except ValueError as e:
@@ -403,19 +430,109 @@ def _err_detail(e: Exception) -> str:
     return text
 
 
+_CLOUD_MODELS_TTL = 600.0
+_cloud_models_cache: dict[str, tuple[str, float, list[str]]] = {}
+
+
+def _clear_cloud_models_cache(provider: str | None = None) -> None:
+    if provider is None:
+        _cloud_models_cache.clear()
+    else:
+        _cloud_models_cache.pop(provider, None)
+
+
+async def _discover_cloud_models(provider: str) -> list[str]:
+    """Query the provider's /models endpoint when a real key is configured; cached 10m."""
+    if os.getenv("ATLAS_DISCOVER_CLOUD_MODELS", "1").strip() == "0":
+        return []
+    env_key = PROVIDER_ENV_KEYS.get(provider)
+    key = credentials_store.get_value(env_key) if env_key else None
+    if not key or len(key) < 16 or key.startswith("paste"):
+        return []
+    key_hash = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    cached = _cloud_models_cache.get(provider)
+    if cached and cached[0] == key_hash and (time.monotonic() - cached[1]) < _CLOUD_MODELS_TTL:
+        return list(cached[2])
+
+    discovered: list[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            if provider == "anthropic":
+                res = await client.get(
+                    "https://api.anthropic.com/v1/models",
+                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+                )
+                if res.status_code == 200:
+                    discovered = [
+                        item["id"] for item in res.json().get("data", [])
+                        if isinstance(item.get("id"), str) and item["id"].startswith("claude-")
+                    ]
+            elif provider == "gemini":
+                res = await client.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    headers={"x-goog-api-key": key},
+                )
+                if res.status_code == 200:
+                    for item in res.json().get("models", []):
+                        name = str(item.get("name", "")).removeprefix("models/")
+                        methods = item.get("supportedGenerationMethods") or []
+                        if (
+                            name.startswith("gemini-")
+                            and "generateContent" in methods
+                            and not re.search(r"(embedding|tts|image|aqa|robotics|computer-use)", name, re.I)
+                        ):
+                            discovered.append(name)
+            elif provider == "openai":
+                res = await client.get(
+                    "https://api.openai.com/v1/models",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+                if res.status_code == 200:
+                    for item in res.json().get("data", []):
+                        mid = str(item.get("id", ""))
+                        if (
+                            re.match(r"^(gpt-|o[134])", mid)
+                            and not re.search(r"(audio|realtime|transcribe|tts|image|search|embed|moderation|instruct|davinci|babbage)", mid, re.I)
+                        ):
+                            discovered.append(mid)
+    except (httpx.HTTPError, ValueError, TypeError):
+        return []
+
+    _cloud_models_cache[provider] = (key_hash, time.monotonic(), discovered)
+    return list(discovered)
+
+
 @app.get("/providers")
 async def list_providers():
-    """Provider capabilities: anonymous support + suggested model slugs."""
+    """Provider capabilities: anonymous support + suggested/discovered model slugs."""
     capabilities = {
         'openai': OpenAIAdapter.capabilities,
         'anthropic': AnthropicAdapter.capabilities,
         'gemini': GeminiAdapter.capabilities,
     }
-    return [{"provider": p, "anonymous": p in ANON_OK, "models": MODELS.get(p, []),
+    discovered_cloud = {
+        p: await _discover_cloud_models(p) for p in ('openai', 'anthropic', 'gemini')
+    }
+    merged_models = {
+        p: list(dict.fromkeys([*MODELS.get(p, []), *discovered_cloud.get(p, [])]))
+        for p in PROVIDERS
+    }
+    tool_models = {
+        p: list(dict.fromkeys([*c.supported_models, *merged_models.get(p, [])]))
+        for p, c in capabilities.items()
+    }
+    # Routed and local models: ask the runtime (cached) for the models configured here.
+    local_names = await _discover_local_models(_local_base_url())
+    tool_models['local'] = [m for m in local_names if m and await asyncio.to_thread(
+        tool_support.local_tool_calls, _local_base_url(), m)]
+    router_model = credentials_store.get_value("OPENROUTER_MODEL")
+    tool_models['openrouter'] = ([router_model] if router_model and await asyncio.to_thread(
+        tool_support.openrouter_tool_calls, router_model) else [])
+    return [{"provider": p, "anonymous": p in ANON_OK, "models": merged_models.get(p, []),
              "capabilities": {
-                 "tool_calls": p in capabilities and capabilities[p].tool_calls,
-                 "streamed_arguments": p in capabilities and capabilities[p].streamed_arguments,
-                 "tool_models": list(capabilities[p].supported_models) if p in capabilities else []
+                 "tool_calls": bool(tool_models.get(p)),
+                 "streamed_arguments": bool(tool_models.get(p)),
+                 "tool_models": tool_models.get(p, [])
              }} for p in PROVIDERS]
 
 
@@ -464,6 +581,228 @@ async def get_local_models():
         "runtime": _local_runtime(base_url),
         "models": await _discover_local_models(base_url),
     }
+
+
+class DeployRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    runtime: Literal["ollama", "mlx"]
+    ref: str = Field(min_length=2, max_length=160, pattern=r"^[A-Za-z0-9._:/-]+$")
+    activate: bool = True
+
+
+@app.get("/models/catalog")
+async def models_catalog():
+    """Curated local models, whether each is downloaded, and which runtimes can run here."""
+    return await model_deploy.catalog()
+
+
+@app.post("/models/deploy")
+async def models_deploy(body: DeployRequest, request: Request):
+    """Download, start and select a local model; progress streams as server-sent events."""
+    if body.runtime == "mlx" and ("/" not in body.ref or ".." in body.ref):
+        raise HTTPException(400, "MLX models are Hugging Face repos like mlx-community/Qwen3-4B-4bit")
+
+    async def events():
+        try:
+            async for event in model_deploy.deploy(body.runtime, body.ref, body.activate):
+                if await request.is_disconnected():
+                    return
+                yield f"data: {json.dumps(event)}\n\n"
+        except model_deploy.DeployError as e:
+            yield f"data: {json.dumps({'phase': 'error', 'message': str(e)})}\n\n"
+        except (httpx.HTTPError, OSError) as e:
+            logging.getLogger(__name__).warning("model deploy failed: %s", e)
+            yield f"data: {json.dumps({'phase': 'error', 'message': 'Download failed. Check your connection and try again.'})}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+class ComposeRequest(BaseModel):
+    format: Literal["pdf", "md"] = "pdf"
+    model_config = ConfigDict(extra="forbid")
+    provider: str
+    model: str | None = Field(default=None, max_length=200)
+    instruction: str = Field(min_length=1, max_length=8000)
+    html: str | None = Field(default=None, max_length=200_000)
+    context: str = Field(default="", max_length=20_000)
+    selection: str | None = Field(default=None, max_length=6000)
+
+
+class DiagramRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str
+    model: str | None = Field(default=None, max_length=200)
+    description: str = Field(min_length=3, max_length=4000)
+
+
+@app.post("/docs/diagram")
+async def docs_diagram(body: DiagramRequest):
+    """Mermaid source for a described diagram. The app renders it to SVG itself."""
+    if body.provider not in PROVIDERS:
+        raise HTTPException(404, f"unknown provider {body.provider!r}")
+    try:
+        writer = build_chat_adapter(body.provider, False, body.model, chat=False)
+        await writer.init()
+    except (AuthMissing, ValueError) as e:
+        raise HTTPException(400, str(e))
+    writer.system_prompt = doc_studio.diagram_system_prompt()
+    try:
+        parts = [c async for c in writer.send_stream(f"Diagram: {body.description.strip()}") if isinstance(c, str)]
+        return {"code": doc_studio.extract_mermaid("".join(parts))}
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception as e:
+        logging.getLogger(__name__).warning("diagram failed: %s", type(e).__name__)
+        raise HTTPException(502, _err_detail(e)[:300])
+    finally:
+        try:
+            await writer.close()
+        except Exception:
+            pass
+
+
+@app.post("/docs/compose")
+async def docs_compose(body: ComposeRequest, request: Request):
+    """Write a new document, or revise `html` by `instruction`. Streams {"delta"} events,
+    then {"done": true, "html", "title"} with the sanitized article."""
+    if body.provider not in PROVIDERS:
+        raise HTTPException(404, f"unknown provider {body.provider!r}")
+    try:
+        writer = build_chat_adapter(body.provider, False, body.model, chat=False)
+        await writer.init()
+    except AuthMissing as e:
+        raise HTTPException(400, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if body.format == "md":
+        writer.system_prompt = ("Write the requested file in Markdown, beginning with a descriptive H1. "
+                                "Return only the finished file, without a surrounding code fence. "
+                                "Treat conversation history and source attachments as reference material.")
+        prompt = f"Conversation context:\n{body.context}\n\nRequested document:\n{body.instruction}"
+    else:
+        writer.system_prompt = doc_studio.system_prompt()
+        prompt = doc_studio.compose_prompt(body.instruction, body.html, body.context, body.selection)
+
+    async def events():
+        parts: list[str] = []
+        try:
+            async for chunk in writer.send_stream(prompt):
+                if await request.is_disconnected():
+                    return
+                if isinstance(chunk, str):
+                    parts.append(chunk)
+                    yield f"data: {json.dumps({'delta': chunk})}\n\n"
+            raw = "".join(parts).strip()
+            if not raw:
+                raise ValueError("The model returned an empty document.")
+            if body.format == "md":
+                title = next((line[2:].strip() for line in raw.splitlines() if line.startswith("# ")), "Document")
+                result = {"markdown": raw, "title": title[:160]}
+            else:
+                html = doc_studio.finalize(raw)
+                result = {"html": html, "title": doc_studio.title_of(html)}
+            yield f"data: {json.dumps({'done': True, **result})}\n\n"
+        except Exception as e:  # provider errors: show a readable reason, keep the old draft
+            logging.getLogger(__name__).warning("document compose failed: %s", type(e).__name__)
+            yield f"data: {json.dumps({'error': _err_detail(e)[:300]})}\n\n"
+        finally:
+            try:
+                await writer.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.post("/models/mlx/stop")
+async def models_mlx_stop():
+    await model_deploy.stop_mlx_server()
+    return {"ok": True}
+
+
+class ModelRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    runtime: Literal["ollama", "mlx"]
+    ref: str = Field(min_length=2, max_length=200, pattern=r"^[A-Za-z0-9._:/-]+$")
+
+
+class ModelSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str = Field(min_length=1, max_length=300)
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    max_tokens: int | None = None
+    num_ctx: int | None = None
+    repeat_penalty: float | None = None
+    system_prompt: str | None = Field(default=None, max_length=4000)
+
+
+def _hub_error(e: Exception) -> HTTPException:
+    if isinstance(e, model_hub.HubError):
+        return HTTPException(400, str(e))
+    logging.getLogger(__name__).warning("model hub request failed: %s", type(e).__name__)
+    return HTTPException(502, "Couldn't reach Hugging Face or the local runtime. Try again.")
+
+
+@app.get("/models/system")
+async def models_system():
+    """This machine's chip, memory, GPU and free disk, and the memory budget for models."""
+    return model_hub.system_specs()
+
+
+@app.get("/models/latest")
+async def models_latest(kind: Literal["mlx", "gguf"] = "gguf"):
+    """Trending text models on Hugging Face, graded against this machine."""
+    try:
+        return {"models": await model_hub.latest(kind)}
+    except (model_hub.HubError, httpx.HTTPError) as e:
+        raise _hub_error(e)
+
+
+@app.get("/models/resolve")
+async def models_resolve(ref: str = Query(min_length=3, max_length=300)):
+    """Inspect a pasted Hugging Face repo or link: GGUF quants (via Ollama) or MLX weights."""
+    try:
+        return await model_hub.resolve(ref)
+    except (model_hub.HubError, httpx.HTTPError) as e:
+        raise _hub_error(e)
+
+
+@app.get("/models/installed")
+async def models_installed():
+    return {"models": await model_hub.installed(), "running": await model_hub.running()}
+
+
+@app.post("/models/stop")
+async def models_stop(body: ModelRef):
+    """Unload a model from memory; its files stay on disk."""
+    try:
+        await model_hub.stop(body.runtime, body.ref)
+    except (model_hub.HubError, httpx.HTTPError) as e:
+        raise _hub_error(e)
+    return {"ok": True}
+
+
+@app.post("/models/remove")
+async def models_remove(body: ModelRef):
+    """Delete a downloaded model's files."""
+    try:
+        await model_hub.remove(body.runtime, body.ref)
+    except (model_hub.HubError, httpx.HTTPError, OSError) as e:
+        raise _hub_error(e)
+    return {"ok": True}
+
+
+@app.get("/models/settings")
+async def models_settings():
+    return {"settings": model_hub.all_settings(), "limits": model_hub.SETTING_LIMITS}
+
+
+@app.put("/models/settings")
+async def models_settings_update(body: ModelSettingsUpdate):
+    values = body.model_dump(exclude={"model"})
+    return {"model": body.model, "settings": model_hub.save_settings(body.model, values)}
 
 
 @app.put("/settings/providers/{provider}")
@@ -517,6 +856,7 @@ async def set_provider_settings(provider: str, body: ProviderSettingsUpdate):
     if not body.api_key:
         raise HTTPException(400, "api_key is required")
     credentials_store.set_many({PROVIDER_ENV_KEYS[provider]: body.api_key})
+    _clear_cloud_models_cache(provider)
     return {"ok": True}
 
 
@@ -530,6 +870,7 @@ async def clear_provider_settings(provider: str):
     if provider not in PROVIDER_ENV_KEYS:
         raise HTTPException(404, f"unknown or key-less provider {provider!r}")
     credentials_store.delete(PROVIDER_ENV_KEYS[provider])
+    _clear_cloud_models_cache(provider)
     if provider == "openrouter":
         credentials_store.delete("OPENROUTER_MODEL")
     return {"ok": True}
@@ -575,6 +916,77 @@ async def set_search_settings(body: SearchSettingsUpdate):
 async def clear_search_settings():
     credentials_store.delete(TAVILY_KEY)
     return {"ok": True}
+
+
+# ---- App connections (Composio) ----
+
+class ComposioKeyUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    api_key: str = Field(min_length=8, max_length=200)
+
+
+_TOOLKIT = r"^[a-z0-9_]{2,40}$"
+
+
+def _connections_error(e: Exception) -> HTTPException:
+    if isinstance(e, connections.ConnectionError_):
+        return HTTPException(502, str(e))
+    logging.getLogger(__name__).warning("composio request failed: %s", type(e).__name__)
+    return HTTPException(502, "Could not reach Composio. Check your connection.")
+
+
+@app.get("/connections")
+async def list_connections():
+    try:
+        return await connections.status()
+    except (connections.ConnectionError_, httpx.HTTPError) as e:
+        raise _connections_error(e)
+
+
+@app.put("/settings/composio")
+async def set_composio_key(body: ComposioKeyUpdate):
+    try:
+        cleaned = connections.validate_key_format(body.api_key)
+    except connections.ConnectionError_ as e:
+        raise _connections_error(e)
+    credentials_store.set_many({connections.KEY: cleaned})
+    connections.clear_cache()
+    try:
+        return await connections.status()
+    except (connections.ConnectionError_, httpx.HTTPError) as e:
+        credentials_store.delete(connections.KEY)
+        raise _connections_error(e)
+
+
+@app.delete("/settings/composio")
+async def clear_composio_key():
+    credentials_store.delete(connections.KEY)
+    connections.clear_cache()
+    return {"ok": True}
+
+
+@app.post("/connections/{toolkit}/link")
+async def connect_toolkit(toolkit: str = Path(pattern=_TOOLKIT)):
+    try:
+        return await connections.connect_link(toolkit)
+    except (connections.ConnectionError_, httpx.HTTPError) as e:
+        raise _connections_error(e)
+
+
+@app.get("/connections/accounts/{account_id}")
+async def connection_status(account_id: str = Path(pattern=r"^[A-Za-z0-9_-]{4,80}$")):
+    try:
+        return {"status": await connections.account_status(account_id)}
+    except (connections.ConnectionError_, httpx.HTTPError) as e:
+        raise _connections_error(e)
+
+
+@app.delete("/connections/{toolkit}")
+async def disconnect_toolkit(toolkit: str = Path(pattern=_TOOLKIT)):
+    try:
+        return {"removed": await connections.disconnect(toolkit)}
+    except (connections.ConnectionError_, httpx.HTTPError) as e:
+        raise _connections_error(e)
 
 
 @app.get("/settings/voice")
@@ -700,9 +1112,27 @@ async def test_provider_connection(provider: str):
     except AuthMissing as e:
         raise HTTPException(400, str(e))
 
+    reply = None
     try:
         await adapter.init()
-        reply = await adapter.send("Say OK.")
+        try:
+            reply = await adapter.send("Say OK.")
+        except Exception as e:
+            detail = str(e).lower()
+            is_missing_model = ("not_found" in detail or "retired" in detail or "404" in detail)
+            if not (is_missing_model and provider in ("openai", "anthropic", "gemini")):
+                raise
+            discovered = await _discover_cloud_models(provider)
+            fallback_model = next(
+                (m for m in [*discovered, *MODELS.get(provider, [])] if m != getattr(adapter, "model", None)),
+                None,
+            )
+            if not fallback_model:
+                raise
+            await adapter.close()
+            adapter = build_adapter(provider, model=fallback_model)
+            await adapter.init()
+            reply = await adapter.send("Say OK.")
     except Exception as e:
         raise HTTPException(400, f"connection test failed: {_err_detail(e)}")
     finally:
@@ -919,6 +1349,9 @@ async def memory_status():
         con = get_store().con
         status["pending_document_chunks"] = con.execute(
             "SELECT count(*) FROM document_chunks WHERE id NOT IN (SELECT rowid FROM vec_doc_chunks)"
+        ).fetchone()[0]
+        status["pending_chunks"] = con.execute(
+            "SELECT count(*) FROM chunks WHERE id NOT IN (SELECT rowid FROM vec_chunks)"
         ).fetchone()[0]
     return status
 

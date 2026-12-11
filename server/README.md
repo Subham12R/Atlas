@@ -134,6 +134,49 @@ embedding model (~50 MB) once, then works offline.
   chats stay RAG-only. Set `BRAIN_SUMMARIZER=<provider>` to force one (needs that
   provider's key; degrades to RAG-only if it isn't configured).
 - All `BRAIN_*` knobs are documented in `.env.example`.
+- **Recall across chats:** a new chat's first question already searches earlier chats.
+  Short follow-ups ("and the budget?") are also searched together with the chat's previous
+  question. Newer statements win near-ties, so a changed date or preference outranks the old one.
+- **Memory citations:** recalled passages reach the model as `[M1]`, `[M2]`... with their date,
+  chat and speaker. Answers cite them like `[D#]`/`[S#]`; IDs that were never issued are removed,
+  and `[M#]` IDs are stripped before a reply is stored, so later turns never recall stale IDs.
+  The stream's final `memory` event lists `cited` and `invalid_citations`.
+
+## Model fallback
+
+`ATLAS_FALLBACK=1` (default) wraps cloud chats in `adapters/fallback.py`. When the selected
+model is rate-limited, overloaded, times out, is retired, or returns nothing, the turn goes to
+the provider's next suggested model (e.g. Opus → Sonnet). Bad requests are never retried
+elsewhere. A streamed reply only switches before any text is shown, and the reply says which
+model answered. Other providers join only when listed in `ATLAS_FALLBACK_PROVIDERS`, because they
+would see the conversation; local chats never fall back to a cloud provider.
+
+## Evals
+
+Offline, no keys or network (seconds):
+
+```bash
+python -m evals.run --check          # all suites; fails if below evals/baseline.json
+python -m evals.retrieval_eval       # memory + document retrieval tables, misses listed
+python -m evals.retrieval_eval --ablate followup,new_chat_gate   # compare with features off
+```
+
+- `memory_corpus.json` + `memory_queries.jsonl`: one user's chats, 30 labelled questions
+  (cross-chat, follow-up, identifier, multi-fact, paraphrase, changed fact, unanswerable).
+- `doc_corpus.json` + `doc_queries.jsonl`: indexed documents with evidence-phrase labels.
+- Scores: recall@k, MRR, nDCG, precision, false-recall rate on unanswerable questions,
+  freshness (newest statement first), citation precision/recall, abstention.
+
+The offline embedder is lexical, so paraphrase questions score 0 by design; run
+`--embedder model` to score the real embedding model. Live answers from a model:
+
+```bash
+python -m evals.answer_eval --provider anthropic --model claude-haiku-4-5
+python -m evals.answer_eval --provider local --base-url http://localhost:11434/v1 --model qwen3:8b
+```
+
+A cloud provider receives the eval's invented corpus and spends quota. `tests/test_evals.py`
+runs the offline gate with the unit tests.
 
 Smoke-test it offline (no network/quota):
 

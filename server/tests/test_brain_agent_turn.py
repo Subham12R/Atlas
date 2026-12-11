@@ -24,6 +24,8 @@ class FakeAdapter:
 class FakeStore:
     def create_thread(self, *args): pass
 
+    def last_user_message(self, thread_id): return ''
+
 
 class BrainTurnTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -37,7 +39,7 @@ class BrainTurnTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preparation_once_final_only_once(self):
         with patch('brain.brain.build_context', return_value=('memory', {'hits': []})) as recall:
-            context, hits = self.brain.prepare_agent_turn('real question')
+            context, hits = await self.brain.prepare_agent_turn('real question')
             await self.adapter.send('internal planning')
             await self.brain.finish_agent_turn('real question', 'final', hits, {'source_ids': ['S1']})
             recall.assert_called_once()
@@ -61,7 +63,8 @@ class BrainTurnTests(unittest.IsolatedAsyncioTestCase):
         self.brain.adapter = Writer()
         registry = ToolRegistry([ToolSpec(name=name, input_model=Inputs, handler=search)
                                  for name in ('web_search', 'fetch_page', 'memory_search',
-                                              'calculator', 'compare_sources')])
+                                              'calculator', 'compare_sources', 'current_datetime',
+                                              'date_math')])
         with patch('brain.brain.build_context', return_value=('memory', {'hits': []})) as recall, \
              patch('agents.runner.default_registry', return_value=registry):
             await run_selected(AgentTurnRequest(prompt='real question', mode='tools'),
@@ -72,7 +75,8 @@ class BrainTurnTests(unittest.IsolatedAsyncioTestCase):
                                        self.brain.max_distance, documents=None,
                                        doc_k=self.brain.doc_k, doc_budget=self.brain.doc_budget,
                                        doc_max_distance=self.brain.doc_max_distance,
-                                       entity_distance=self.brain.entity_distance)
+                                       entity_distance=self.brain.entity_distance,
+                                       followup_context='')
         self.assertEqual(self.stored, [('user', 'real question'), ('assistant', 'answer')])
 
     async def test_normal_send_and_stream_use_same_boundary(self):

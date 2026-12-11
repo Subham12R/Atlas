@@ -85,7 +85,7 @@ class SourceEvent(StrictModel):
 
 
 class AttachmentEvent(StrictModel):
-    source_id: str = Field(pattern=r'^[AD][1-9][0-9]*$')  # A = attached file, D = indexed document
+    source_id: str = Field(pattern=r'^[ADM][1-9][0-9]*$')  # A = attached file, D = indexed document, M = memory
     filename: str = Field(min_length=1, max_length=255)
     section: str = Field(min_length=1, max_length=100)
     attachment_id: str | None = Field(default=None, max_length=100)
@@ -175,6 +175,23 @@ class AssistantDelta(StrictModel):
     text: str = Field(max_length=100000)
 
 
+class GroundingClaim(StrictModel):
+    claim: str = Field(max_length=240)
+    ids: list[str] = Field(max_length=8)
+    support: float = Field(ge=0, le=1)
+    label: Literal['supported', 'partial', 'unsupported']
+
+
+class Grounding(StrictModel):
+    """How many cited claims the cited sources actually contain (lexical check)."""
+    checked: int = Field(ge=0)
+    supported: int = Field(ge=0)
+    partial: int = Field(ge=0)
+    unsupported: int = Field(ge=0)
+    rate: float | None = Field(default=None, ge=0, le=1)
+    claims: list[GroundingClaim] = Field(default_factory=list, max_length=24)
+
+
 class RunCompleted(StrictModel):
     type: Literal['run.completed']
     run_id: str | None = None
@@ -184,6 +201,7 @@ class RunCompleted(StrictModel):
     attachments: list[AttachmentEvent] = Field(default_factory=list, max_length=5)
     queries: list[str] = Field(default_factory=list, max_length=3)
     draft: DraftEvent | None = None
+    grounding: Grounding | None = None
 
 
 class RunFailed(StrictModel):

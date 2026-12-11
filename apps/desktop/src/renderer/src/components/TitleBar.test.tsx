@@ -14,7 +14,10 @@ it('keeps the mac-style controls on the left and dispatches each window action',
     'Minimize',
     'Maximize'
   ])
-  expect(controls.slice(0, 2).every((control) => control.className.includes('-mr-2'))).toBe(true)
+  fireEvent(window, new Event('blur'))
+  expect(controls[0].firstElementChild?.className).toContain('bg-[#555]')
+  fireEvent(window, new Event('focus'))
+  expect(controls[0].firstElementChild?.className).toContain('bg-[#ff5f57]')
   controls.forEach((control) => fireEvent.click(control))
   expect(api.closeWindow).toHaveBeenCalledOnce()
   expect(api.minimizeWindow).toHaveBeenCalledOnce()

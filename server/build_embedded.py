@@ -34,8 +34,12 @@ def pyinstaller_command(
         "adapters",
         "--collect-submodules",
         "brain",
+        "--collect-submodules",
+        "agents",
+        "--collect-submodules",
+        "tools",
     ]
-    for package in ("fastembed", "sqlite_vec"):
+    for package in ("fastembed", "sqlite_vec", "onnxruntime", "tokenizers"):
         command.extend(("--collect-all", package))
     command.append(str(server_root / "run_server.py"))
     return command

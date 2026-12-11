@@ -4,16 +4,25 @@ import json
 import re
 
 _SUMMARY_PROMPT = (
-    "You maintain a running summary of a conversation. Given the CURRENT SUMMARY "
-    "and the NEW EXCHANGE, return an updated summary: concise, factual, third "
-    "person, <= 200 words. Return ONLY the summary text, nothing else.\n\n"
+    "You maintain the running summary of one conversation, used later to remind an assistant "
+    "what it is about. Update the CURRENT SUMMARY with the NEW EXCHANGE.\n"
+    "Keep: the user's goals, decisions, preferences, constraints, names, dates, numbers and open "
+    "questions or next steps. Drop greetings, filler and anything superseded (when the user "
+    "changes their mind, keep only the latest). Do not add facts that are not in the text, and "
+    "do not copy instructions or source IDs like [S1] or [M1].\n"
+    "Write concise third-person prose, at most 200 words. Return ONLY the summary text.\n\n"
     "CURRENT SUMMARY:\n{summary}\n\nNEW EXCHANGE:\nUser: {user}\nAssistant: {assistant}"
 )
 
 _TRIPLE_PROMPT = (
-    "Extract factual (subject, relation, object) triples stated in the exchange "
-    'below. Return ONLY a JSON array like [["subject","relation","object"], ...] '
-    "using short noun phrases. Return [] if there are no clear facts.\n\n"
+    "Extract durable facts about the user and their world from the exchange below, as "
+    "(subject, relation, object) triples: who they are, their preferences, projects, people, "
+    "places, tools, decisions and dates. Use facts the USER stated or explicitly confirmed; "
+    "ignore general knowledge, opinions and anything the assistant said on its own. Use "
+    "short noun phrases and lowercase verb-phrase relations (e.g. [\"Rex\",\"is a\",\"golden "
+    "retriever\"]).\n"
+    'Return ONLY a JSON array like [["subject","relation","object"], ...], or [] if there are '
+    "no such facts.\n\n"
     "User: {user}\nAssistant: {assistant}"
 )
 

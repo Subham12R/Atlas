@@ -1,93 +1,296 @@
+# Atlas 2.0.1
+
+**A more capable, connected, and personal AI workspace.**
+
+Atlas 2 introduces an integrated Document Studio, a local model marketplace, connected applications, an upgraded retrieval and memory engine, and a refreshed desktop experience. Atlas remains local-first, with the freedom to choose where your models run and which services you connect.
+
+This release also includes the changes developed for Atlas 2.0.0.
+
+## Document Studio
+
+**Go from a conversation to a finished document.** Ask Atlas to write a document and open it in a dedicated workspace with a rendered PDF preview.
+
+- Create documents using natural-language instructions.
+- Edit documents manually or ask Atlas to revise specific sections.
+- Select text directly inside a PDF to ask questions, request changes, or leave comments.
+- Apply individual comments or revise the entire document at once.
+- Insert images, diagrams, and Mermaid flowcharts.
+- Review document versions and restore earlier revisions.
+- Export finished documents as PDF files.
+- Preview documents through an isolated Electron rendering session.
+
+## Document Library & RAG
+
+**Your documents become searchable knowledge.** Atlas can now index text-layer PDFs, Markdown, and plain-text documents into its local knowledge store.
+
+- Attach up to five text, code, or PDF files to a message.
+- Extract PDF text locally, preserving page numbers.
+- Search indexed documents independently of chat.
+- Retrieve relevant passages automatically in Brain-enabled conversations.
+- Open document citations with their original filenames and page references.
+- Improved text decoding, including UTF-16 and Windows-1252.
+- Remove indexed documents without deleting the original files.
+
+The retrieval engine combines semantic vector search, BM25 keyword matching, and entity-graph retrieval using reciprocal rank fusion.
+
+Scanned PDFs requiring OCR and Microsoft Office documents are not supported yet.
+
+## A smarter memory engine
+
+**Atlas remembers more relevant information, with less unnecessary context.**
+
+- Improved cross-conversation semantic recall.
+- Better handling of short follow-up questions.
+- Newer information receives preference when older and newer memories have similar relevance.
+- Improved relevance scoring, passage ranking, and context selection.
+- Memory citations use `[M1]`, `[M2]`, and subsequent identifiers.
+- Document citations use `[D1]`, `[D2]`, and subsequent identifiers.
+- Stale memory citation identifiers are removed before replies are stored.
+- Improved separation between conversation memory, document evidence, web sources, and connected application results.
+- Optional cloud-model fallback for transient failures, with local conversations remaining separate from cloud fallback.
+
+### Retrieval evaluation
+
+Atlas now includes dedicated retrieval and model evaluation suites to measure recall, precision, ranking, citation discipline, and answerability.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Document retrieval precision | 25.0% | 45.6% |
+| Holdout retrieval precision | 25.0% | 64.6% |
+| Recall@4 on answerable questions | 100% | 100% |
+
+These results come from a small synthetic document corpus using the BAAI/bge-small-en-v1.5 embedding model.
+
+A separate model evaluation recorded 19 models passing all tested criteria, six completing with rubric misses, 20 incomplete runs, and 10 unconfigured entries.
+
+These are development benchmarks, not guarantees of accuracy on arbitrary documents.
+### Evaluated retrieval, not just RAG
+
+Atlas 2 introduces a reproducible evaluation harness for its hybrid retrieval and answer-generation engine.
+
+- **82.4% relative improvement in document retrieval precision**, from 25.0% to 45.6%.
+- **158.4% relative improvement in holdout precision**, from 25.0% to 64.6%.
+- **100% Recall@4 maintained** across the answerable document and holdout fixtures.
+- **55 model and provider entries evaluated or tracked**, with 19 passing all rubric checks.
+- **76% pass rate among completed model evaluations.**
+- Successful read-only Gmail agent execution with zero citation warnings.
+- Offline regression tests and reproducible model benchmarks.
+
+The evaluation separately measures retrieval coverage, ranking, citation grounding, abstention, output compliance, latency, and provider availability.
+
+Results are based on a small synthetic document corpus and single-run model checks, not general production accuracy guarantees.
+
+[Evaluation report](https://github.com/Subham12R/Atlas/blob/v2.0.1/docs/rag-evaluation.md) · [Raw model results](https://github.com/Subham12R/Atlas/blob/v2.0.1/docs/rag-model-results.json)
+
+[Read the retrieval and model evaluation](https://github.com/Subham12R/Atlas/blob/v2.0.1/docs/rag-evaluation.md).
+
+## Models
+
+**Discover, download, and run local AI models from Atlas.**
+
+The new Models experience brings model discovery and local deployment into the desktop application.
+
+- Explore a curated model catalog.
+- Discover models from Hugging Face.
+- Import models using a Hugging Face link or repository identifier.
+- Inspect available quantizations and download sizes.
+- View hardware specifications, available memory, and estimated model compatibility.
+- Download and launch supported Ollama and MLX models.
+- Monitor download progress and estimated completion time.
+- Continue downloads while navigating around Atlas.
+- Manage installed and running models.
+- Automatically select a successfully deployed model for chat.
+
+Some models require an existing compatible runtime, and hardware compatibility depends on available memory and model size.
+
+## Custom model providers
+
+**Bring your own endpoint.**
+
+Atlas now supports custom OpenAI-compatible cloud endpoints alongside its existing providers.
+
+Connect services such as Together, Groq, DeepSeek, Fireworks, Mistral, or your own compatible inference server using a base URL, model identifier, and API key where required.
+
+Supported provider options include:
+
+- OpenAI
+- Anthropic
+- Google Gemini
+- OpenRouter
+- Custom OpenAI-compatible endpoints
+- Local OpenAI-compatible runtimes, including Ollama and LM Studio
+
+Provider integrations continue to use a shared adapter architecture in the Python backend.
+
+Reasoning, vision, and tool availability depend on the selected provider and model.
+
+## Connected applications
+
+**Bring your tools into the conversation.**
+
+Atlas introduces application connections powered by Composio and MCP-based tool routing.
+
+Connect supported services such as Gmail, Google Calendar, Google Drive, Slack, Notion, and GitHub.
+
+- Connect accounts through the provider's hosted authorization flow.
+- Discover available tools from connected applications.
+- Retrieve information from supported services during agent runs.
+- See application actions in the conversation's activity trace.
+- Manage and disconnect linked accounts.
+
+Application access is restricted to supported read-only tools. Atlas does not grant unrestricted access to connected applications or automatically perform destructive actions.
+
+A Composio API key and an authorized application connection are required.
+
+## A refreshed desktop experience
+
+Atlas 2 introduces a more consistent visual system across the application.
+
+- Refreshed chat interface and message composer.
+- Redesigned model selection and reasoning controls.
+- Context usage indicator in the composer.
+- Improved inline citations and source presentation.
+- Updated reasoning, planning, task, and tool activity components.
+- New activity notifications for long-running operations.
+- Refreshed sidebar, title bar, library, and settings.
+- Dedicated provider and application connection settings.
+- RuneIcons integration and refreshed provider brand icons.
+- Updated animations, typography, spacing, and light/dark appearances.
+
+## Simpler onboarding
+
+**No account required.**
+
+Getting started with Atlas now requires only a name and an optional profile photo.
+
+- Email and password are no longer mandatory.
+- Local profiles do not require registration with a cloud service.
+- An optional application password can be configured later.
+- Atlas can be locked from the account menu.
+
+## Reliability & architecture
+
+- Expanded automated tests for provider adapters and agent tool contracts.
+- Improved reasoning routing and model fallback handling.
+- Added regression tests for memory, retrieval, scoring, and document citations.
+- Added tests for Document Studio, model deployment, and application connections.
+- Updated embedded Python server and desktop dependencies.
+- Added offline evaluation suites and reproducible retrieval benchmarks.
+- Added an Atlas user manual and updated technical documentation.
+
+Atlas continues to use Electron and React for the desktop experience, a Python FastAPI backend, and SQLite-based local persistence.
+
+---
+
+# Previous releases
+
 ## Atlas 1.0.8
 
-**Local thinking models answer again.** Some small thinking models (for example Qwen 3.5 9B in LM Studio) spent their whole reply budget deliberating and returned an empty answer. Atlas now retries once with reasoning off and a nudge to answer directly. In Search, local models also think at most a little, since an answer from a few sources needs no deep deliberation.
+**Local thinking models answer again.** Some small thinking models spent their entire reply budget deliberating and returned an empty answer. Atlas now retries once with reasoning disabled and a request to answer directly.
 
-**No more stale citations from memory.** Answers built from web results are no longer recalled from memory in later turns. Their `[S1]`-style citations only make sense within their own search, and they could resurrect wrong or merged people.
+**No more stale citations from memory.** Answers built from web results are no longer recalled from memory in subsequent turns, preventing search-specific citations from resurfacing outside their original context.
 
 ## Atlas 1.0.7
 
-**Updates.** Profile now has an **Updates** panel that checks GitHub Releases for a newer Atlas, shows the release notes, and opens the download for your platform. Atlas is not code-signed, so it does not install updates by itself: download the new build and install it over the old one. The check contacts `api.github.com` only when you open Profile or press **Check for updates**, sends no personal data, and only ever opens links inside github.com/Subham12R/Atlas.
+**In-app update checks.** Profile includes an Updates panel that checks GitHub Releases, displays release notes, and opens the appropriate download.
 
-**Auto mode really searches now.** Auto used to pick a tool-calling route that could never search while chat memory was attached. It now runs the Search workflow for any model. It also recognises more lookups ("who is…", "tell me about…", "CEO of…", "release date…") and keeps searching for a short follow-up to a search.
+**Auto mode really searches now.** Auto uses the Search workflow across supported models and recognizes more requests that require current information.
 
-**Follow-ups keep their subject.** "from adamas university" after "who is dr sajal saha" is rewritten into one full search query from the visible chat, and the query used is shown. Private memory and attached files are never used for it. If it is still ambiguous, Atlas asks. Answers no longer merge different people who share a name.
+**Follow-ups keep their subject.** Short follow-up questions are rewritten using visible conversation context, without including private memory or attached documents in public search queries.
 
 **Steadier local models.**
-- Atlas starts Ollama with an 8192-token context (the default silently cut off instructions and sources) and caps reply length.
-- A runaway or repeating "thinking" stream is stopped and retried once without reasoning.
-- Sources and chat history are trimmed to fit small context windows instead of being cut off.
-- Memory is cut at whole items; answers built from web results no longer save facts to memory.
-- An overloaded or rate-limited provider (503/429) shows a short message instead of raw JSON.
+
+- Increased Ollama context to 8192 tokens.
+- Bounded runaway and repeating reasoning streams.
+- Improved context trimming.
+- Improved provider rate-limit and overload messages.
 
 ## Atlas 1.0.6
 
-**Web search without an API key, in one click.** Profile → Advanced → Web search → **Set up free search**. Atlas installs [free-search-mcp](https://github.com/sweetcornna/free-search-mcp) in the background (and `uv` if needed), runs a test search, and switches over only once that works; it takes about 10 seconds. Queries still go to public search engines, with SafeSearch set to strict. You can switch back to a Tavily key at any time.
+**Web search without an API key.** Set up free search from Profile → Advanced → Web search using [free-search-mcp](https://github.com/sweetcornna/free-search-mcp).
 
-**See what the model is thinking.** Replies from thinking models show a **Thinking** panel: open while the model thinks, then collapsed to "Thought for Ns". Click to expand. This works with LM Studio, Ollama, OpenRouter, Claude and Gemini. Chat-template tokens that some local models leaked into answers (such as `<|begin_of_box|>`) are removed.
+**See what the model is thinking.** Thinking models display a collapsible reasoning panel.
 
-**"Continue" continues.** After a failed reply, "continue", "try again" or "go on" re-runs that request instead of starting over. In Web search, a bare "continue" repeats your previous search question and never searches the word itself.
+**Continue continues.** Retry failed responses and repeat previous search requests without restarting the conversation.
 
-**Much better research and search with local models:**
-- Research builds a real multi-query plan with local thinking models; before, it silently fell back to searching your raw question.
-- Questions that name someone and then say "his" or "their" are no longer refused as "needs a subject".
-- Citations written as `(S1)`, `【S1】`, `[Source 1]` or a bare `S1` are recognized, and Web search gets one repair attempt, so fewer answers end up as "Partial: missing citations".
-- The model no longer calls your sources "untrusted evidence".
-
-Also: `npm run build:server` uses the project's `server/.venv` automatically, and the install steps are updated for macOS 15 and later.
+- Improved research planning with local models.
+- Better citation recognition and repair.
+- Improved handling of subjects and pronouns in research questions.
+- Updated embedded-server build configuration.
 
 ## Atlas 1.0.5
 
-- **Research keeps the conversation.** Research answers now see the chat's earlier turns, so follow-ups like "and what about the second one?" stay on topic. Search queries still use at most the last few turns, and a bare "do" asks what to search for instead of searching the word.
-- **Optional keyless web search.** Search and Research can use an installed [free-search-mcp](https://github.com/sweetcornna/free-search-mcp) instead of Tavily (`ATLAS_WEB_SEARCH_PROVIDER=free-search-mcp`). Tavily stays the default. Keyless search still sends queries to external search engines, and it is not yet verified inside the packaged app.
-- **New safe tools:** a calculator and a side-by-side source comparison for tool-capable models.
-- **Research digs deeper when evidence is thin**, with one extra bounded search round.
-- **Chat polish:** a new greeting on the empty chat and a styled copy-code button.
-- **Memory works in the downloaded app.** 1.0.4 is the first build made with a Python that can load the memory store's database extension. Earlier downloads (1.0.1) were built without it.
+- Research answers retain conversation context.
+- Optional keyless web search through free-search-mcp.
+- Calculator and source comparison tools for supported models.
+- Additional bounded research rounds when evidence is insufficient.
+- Improved chat greeting and code-copy controls.
+- Persistent memory support in packaged desktop builds.
 
 ## Atlas 1.0.4
 
-**Models and routing**
-- The model picker has **Auto** (default). It uses local models first and only uses your connected cloud providers after you turn on **Allow cloud models in Auto**. Picking a specific model always uses exactly that model.
-- A **reasoning slider** (Off, Low, Med, High, Max) in the model picker controls how much the model thinks. It applies to OpenAI reasoning models, Claude (extended thinking), Gemini 2.5/3, OpenRouter, and local models that support it. In Auto, the slider is a maximum and Auto picks less for simple messages.
-- Auto now **searches the web by itself** when a message needs current information. It uses tool calls when the model supports them and the search pipeline otherwise; without a search key it answers without searching and says why.
-- Fixed new chats failing with "No permitted model" when a cloud model was shown as selected.
+### Models and routing
 
-**Conversation memory**
-- Every message now carries the chat's own recent history, so context survives app and server restarts, model switches, Auto routing changes, and web searches or plan runs in between. Recreated sessions also keep the chat's memory summary.
+- Local-first Auto model selection.
+- Optional cloud-model routing.
+- Adjustable reasoning effort across supported providers.
+- Automatic web search for current information.
+- Fixed provider selection failures in new conversations.
 
-**Chat**
-- Replies show the steps of a run (planning, searches, tools) as chips, which are saved with the chat.
-- **Retry** regenerates a reply in place and brings the original back if the retry fails. Cited sources appear as chips.
-- Select text in a reply to **Explain**, **Shorten**, or **Ask** about it.
-- Plan mode: tick the steps to run, then **Approve & run**, **Revise**, or **Dismiss**.
-- "Memory used" details are shown as cards; clicking a past conversation opens it.
-- Refreshed buttons and layout in Profile and Library.
+### Conversation memory
 
-**Also includes 1.0.3** (not published separately):
-- Auto text chat can use a configured cloud model **when you explicitly select it**; otherwise Auto stays local-only.
-- One intent selector replaces the separate mode and tool controls in the composer.
-- Agent runs that fail now say why (unsupported model, missing search key, timeout, or tool limit) instead of a generic error.
-- Grouped citations such as `[S1, S3]` are validated against the sources actually issued and link correctly in chat and export; exports render all heading levels. Search and Research ask who "his/her/their" refers to instead of searching a bare pronoun.
-- Refreshed onboarding: the "Atlas" wordmark is no longer cropped, and account setup uses a WebGL flowing-gradient background (a still frame when reduced motion is on, a static gradient if WebGL is unavailable).
+Conversation history and memory summaries survive application restarts, model switches, routing changes, and intermediate search or planning workflows.
 
-Cloud billing and Atlas-managed inference are not available. Reasoning levels were checked against provider documentation and automated tests, not against every model.
+### Chat
 
-## Release pipeline
+- Visible planning, search, and tool activity.
+- In-place response regeneration.
+- Interactive source citations.
+- Text selection actions for Explain, Shorten, and Ask.
+- Plan approval, revision, and dismissal controls.
+- Interactive memory source cards.
+- Refreshed Profile and Library interfaces.
 
-A version-matching `v*` tag triggers offline backend tests, desktop typechecking
-and tests, an Apple Silicon bundle build, embedded-server smoke test, code-signature
-verification, and DMG integrity/SHA-256 checks. The checksum detects accidental changes but is not a cryptographic signature of the publisher. GitHub publishes the release only
-after those gates pass.
+### Also includes Atlas 1.0.3
+
+- Unified intent selector.
+- More informative agent error messages.
+- Improved grouped citations and HTML exports.
+- Refreshed onboarding with a WebGL gradient and reduced-motion support.
+
+---
+
+## Privacy & limitations
+
+Atlas is local-first, not exclusively offline.
+
+- Local conversations can use locally hosted models.
+- Cloud models receive the context needed to generate responses.
+- Relevant retrieved document passages may be sent to your selected cloud model.
+- Web search sends queries to external search providers.
+- Connected application workflows use authorized third-party services.
+- Voice transcription uses the configured Groq service.
+- Atlas-managed cloud inference, subscriptions, and billing are not included.
+- Arbitrary shell execution and unrestricted application access are not supported.
 
 ## Install on Apple Silicon
 
-This free release is ad-hoc signed and is not notarized, so macOS will show a
-security warning.
+Atlas is available for Apple Silicon Macs.
 
-1. Download the `.dmg` and matching `.sha256` file from Assets below.
-2. Verify the download with `shasum -a 256 -c <downloaded-dmg>.sha256`.
-3. Open the DMG and drag Atlas to Applications.
-4. Open Atlas from Applications. When macOS says it "could not verify" Atlas, click **Done** (not Move to Bin).
-5. Open **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** next to the Atlas message, authenticate, then click **Open**. This is needed once per install. (On macOS 14 and earlier, Control-click Atlas and choose **Open** instead.)
+1. Download `Atlas-2.0.1-macos-arm64.dmg` from the release assets.
+2. Open the DMG and drag Atlas into Applications.
+3. Open Atlas from Applications.
+4. If macOS displays a security warning, click **Done**.
+5. Open **System Settings → Privacy & Security → Open Anyway**, then authenticate and confirm.
 
-Only bypass Gatekeeper for a build downloaded from the official Atlas repository. This release is for Apple Silicon Macs; it does not include automatic updates.
+Atlas is not Developer ID signed or notarized. Only bypass Gatekeeper for builds downloaded from the official Atlas repository.
+
+If a matching SHA-256 checksum is provided, verify the download before installing.
+
+For existing users, install the new build over the previous version. Automatic installation of updates is not guaranteed.
+
+---
+
+**Full Changelog:** https://github.com/Subham12R/Atlas/compare/v1.0.8...v2.0.1
+
+**License:** MIT

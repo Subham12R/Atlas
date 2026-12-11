@@ -7,8 +7,7 @@ import ProvidersPage, { CustomEndpointSettings, FreeSearchControl, LocalRuntimeC
 import { GradientAvatar } from '@/components/ui/gradient-avatar'
 import { SettingsRow, SettingsSection } from './settings/SettingsLayout'
 import ConnectionsSettings from './ConnectionsSettings'
-import { HugeiconsIcon } from '@hugeicons/react'
-import { LockIcon } from '@hugeicons/core-free-icons'
+import { HelpPage, ShortcutsPage } from './settings/ShortcutsHelp'
 import { SunIcon, MoonIcon, MonitorIcon } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { cn } from '@/lib/utils'
@@ -19,8 +18,8 @@ import { ApiError, resetAccount } from '@/lib/api'
 export { CustomEndpointSettings, FreeSearchControl, LocalRuntimeControl }
 
 export type SettingsPage =
-  | 'account' | 'appearance' | 'personalization' | 'privacy'
-  | 'models' | 'providers' | 'connections' | 'updates'
+  | 'account' | 'appearance' | 'personalization'
+  | 'models' | 'providers' | 'connections' | 'shortcuts' | 'help' | 'updates'
 
 const SETTINGS_SECTIONS: {
   id: SettingsPage
@@ -33,10 +32,11 @@ const SETTINGS_SECTIONS: {
   { id: 'account', label: 'Account', blurb: 'Your name, photo and account data.', keywords: 'profile name avatar photo delete', group: 0, icon: 'glassPerson' },
   { id: 'appearance', label: 'Appearance', blurb: 'Light, dark or follow the system.', keywords: 'theme dark light', group: 1, icon: 'glassSunrise' },
   { id: 'personalization', label: 'Personalization', blurb: 'What Atlas knows about you and how it answers.', keywords: 'memory instructions style tone', group: 1, icon: 'glassSparkle' },
-  { id: 'privacy', label: 'Privacy & security', blurb: 'Lock Atlas with a password.', keywords: 'password lock security', group: 1, icon: 'glassShield' },
   { id: 'models', label: 'Models', blurb: 'Download, launch, stop and tune local models.', keywords: 'ollama mlx hugging face download gguf local llm customise context temperature', group: 2, icon: 'glassServer' },
   { id: 'providers', label: 'Providers', blurb: 'API keys for cloud models, search and voice.', keywords: 'openai anthropic gemini openrouter api key endpoint search tavily voice groq local server', group: 2, icon: 'glassCloud' },
-  { id: 'connections', label: 'Connections', blurb: 'Let Atlas read your apps through Composio.', keywords: 'composio gmail slack notion github calendar drive apps mcp', group: 2, icon: 'glassLink' },
+  { id: 'connections', label: 'Connections', blurb: 'Let Atlas read and act in your apps through Composio.', keywords: 'composio gmail slack notion github calendar drive apps mcp', group: 2, icon: 'glassLink' },
+  { id: 'shortcuts', label: 'Shortcuts', blurb: 'Keyboard shortcuts.', keywords: 'keyboard keys hotkeys command', group: 3, icon: 'glassConsole' },
+  { id: 'help', label: 'Help', blurb: 'How Atlas works and fixes for common problems.', keywords: 'help faq support troubleshooting how', group: 3, icon: 'glassQuestion' },
   { id: 'updates', label: 'About', blurb: 'Atlas version and updates.', keywords: 'version update about', group: 3, icon: 'glassInfo' }
 ]
 
@@ -139,14 +139,6 @@ export default function Profile({ onClose, initialSection = 'account' }: Profile
   const [responseStyle, setResponseStyle] = useState('default')
   const [personalizationSaved, setPersonalizationSaved] = useState(false)
 
-  const [hasPassword, setHasPassword] = useState(false)
-  const [currentPassword, setCurrentPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [passwordError, setPasswordError] = useState<string | null>(null)
-  const [passwordSaved, setPasswordSaved] = useState(false)
-  const [savingPassword, setSavingPassword] = useState(false)
-
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deletingAccount, setDeletingAccount] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -158,7 +150,6 @@ export default function Profile({ onClose, initialSection = 'account' }: Profile
       setMemoryPrompt(profile.memoryPrompt || '')
       setResponseStyle(profile.responseStyle || 'default')
     })
-    window.api.hasAppPassword().then(setHasPassword)
   }, [])
 
   const persistProfile = (
@@ -215,66 +206,6 @@ export default function Profile({ onClose, initialSection = 'account' }: Profile
     persistProfile({ responseStyle: style })
     setPersonalizationSaved(true)
     setTimeout(() => setPersonalizationSaved(false), 1500)
-  }
-
-  const handleSetPassword = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-    setPasswordError(null)
-    setPasswordSaved(false)
-
-    if (newPassword.length < 4) {
-      setPasswordError('Password must be at least 4 characters.')
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setPasswordError('Passwords do not match.')
-      return
-    }
-
-    setSavingPassword(true)
-    try {
-      if (hasPassword) {
-        const ok = await window.api.verifyAppPassword(currentPassword)
-        if (!ok) {
-          setPasswordError('Current password is incorrect.')
-          return
-        }
-      }
-      await window.api.setAppPassword(newPassword)
-      setHasPassword(true)
-      setCurrentPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-      setPasswordSaved(true)
-      setTimeout(() => setPasswordSaved(false), 2000)
-    } catch (err) {
-      setPasswordError(err instanceof Error ? err.message : 'Could not save password.')
-    } finally {
-      setSavingPassword(false)
-    }
-  }
-
-  const handleRemovePassword = async (): Promise<void> => {
-    setPasswordError(null)
-    if (!currentPassword) {
-      setPasswordError('Enter your current password to remove it.')
-      return
-    }
-    setSavingPassword(true)
-    try {
-      const ok = await window.api.verifyAppPassword(currentPassword)
-      if (!ok) {
-        setPasswordError('Current password is incorrect.')
-        return
-      }
-      await window.api.setAppPassword(null)
-      setHasPassword(false)
-      setCurrentPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-    } finally {
-      setSavingPassword(false)
-    }
   }
 
   const handleDeleteAccount = async (): Promise<void> => {
@@ -402,81 +333,6 @@ export default function Profile({ onClose, initialSection = 'account' }: Profile
           </SettingsSection>
                 </>
               )}
-              {section === 'privacy' && (
-                <>
-{/* Password / app lock */}
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <HugeiconsIcon
-                icon={LockIcon}
-                size={15}
-                className="text-[#71717A] dark:text-muted-foreground"
-              />
-              <h2 className="text-sm font-semibold text-[#27272A] dark:text-foreground">App lock</h2>
-            </div>
-            <p className="text-xs text-[#71717A] dark:text-muted-foreground leading-relaxed">
-              {hasPassword
-                ? 'A password is required to open this app. Your chats and API keys are stored on this Mac, so this is worth keeping on.'
-                : 'Optional. Set a password to require it whenever Atlas opens. Your chats and API keys are stored on this Mac.'}
-            </p>
-
-            <form onSubmit={handleSetPassword} className="space-y-2 max-w-xs">
-              {hasPassword && (
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Current password"
-                  className="w-full h-9 rounded-lg px-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA]"
-                />
-              )}
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password"
-                className="w-full h-9 rounded-lg px-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA]"
-              />
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Confirm new password"
-                className="w-full h-9 rounded-lg px-3 bg-[#F4F4F5] dark:bg-muted text-sm text-[#27272A] dark:text-foreground outline-none placeholder:text-[#A1A1AA]"
-              />
-
-              {passwordError && (
-                <p className="text-xs text-[#E0533C] dark:text-[#F87171]">{passwordError}</p>
-              )}
-              {passwordSaved && (
-                <p className="text-xs text-[#71717A] dark:text-muted-foreground">Password saved.</p>
-              )}
-
-              <div className="flex items-center gap-2 pt-1">
-                <RichButton
-                  type="submit"
-                  disabled={savingPassword}
-                  className="h-9 px-4 text-xs font-semibold"
-                >
-                  {hasPassword ? 'Change password' : 'Set password'}
-                </RichButton>
-                {hasPassword && (
-                  <RichButton
-                    type="button"
-                    onClick={handleRemovePassword}
-                    disabled={savingPassword}
-                    color="red"
-                    className="h-9 px-4 text-xs font-semibold"
-                  >
-                    Remove password
-                  </RichButton>
-                )}
-              </div>
-            </form>
-          </div>
-
-                          </>
-              )}
               {section === 'appearance' && (
                 <>
 {/* Appearance */}
@@ -591,6 +447,8 @@ export default function Profile({ onClose, initialSection = 'account' }: Profile
               {section === 'models' && <ModelsPage />}
               {section === 'providers' && <ProvidersPage />}
               {section === 'connections' && <ConnectionsSettings />}
+              {section === 'shortcuts' && <ShortcutsPage />}
+              {section === 'help' && <HelpPage />}
               {section === 'updates' && <UpdateControl />}
             </motion.div>
           </AnimatePresence>

@@ -13,7 +13,9 @@ as server-sent events. Nothing here sends user data anywhere: it only downloads.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 import os
 import platform
 import shutil
@@ -126,6 +128,77 @@ async def pull_ollama(ref: str) -> AsyncIterator[dict]:
                 elif status:
                     yield _event("verify" if "verif" in status else "download", status.capitalize(),
                                  done or None, total or None)
+
+
+# ------------------------------------------------------------- start a configured server
+
+def _lms() -> str | None:
+    found = shutil.which("lms")
+    fallback = Path.home() / ".lmstudio" / "bin" / "lms"
+    return found or (str(fallback) if fallback.exists() else None)
+
+
+async def _answers(base_url: str) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            return (await client.get(base_url.rstrip("/") + "/models")).status_code < 500
+    except httpx.HTTPError:
+        return False
+
+
+async def _wait_until_up(base_url: str, seconds: float = 20.0) -> bool:
+    for _ in range(int(seconds / 0.5)):
+        if await _answers(base_url):
+            return True
+        await asyncio.sleep(0.5)
+    return False
+
+
+async def _command(*args: str) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT)
+    out, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
+    return proc.returncode or 0, out.decode(errors="replace").strip()
+
+
+async def start_local(base_url: str, model: str | None) -> AsyncIterator[dict]:
+    """Start the local server the user configured (LM Studio or Ollama) and load its model,
+    so a chat sent while it was off can run instead of failing with "Connection error"."""
+    if ":1234" in base_url:
+        lms = _lms()
+        if not lms:
+            raise DeployError("LM Studio's command-line tool (lms) wasn't found. Open LM Studio, "
+                              "start its server, and load a model.")
+        if not await _answers(base_url):
+            yield _event("start", "Starting LM Studio's server")
+            code, out = await _command(lms, "server", "start")
+            if code or not await _wait_until_up(base_url):
+                raise DeployError(f"LM Studio's server didn't start. {out[-200:]}".strip())
+        if model:
+            yield _event("load", f"Loading {model} in LM Studio")
+            code, out = await _command(lms, "load", model, "-y")
+            if code:
+                raise DeployError(f"LM Studio couldn't load {model}. {out[-300:]}".strip())
+    elif ":11434" in base_url:
+        if not await ollama_running():
+            if not shutil.which("ollama"):
+                raise DeployError("Ollama isn't installed. Install it from ollama.com.")
+            yield _event("start", "Starting Ollama")
+            await asyncio.create_subprocess_exec("ollama", "serve", stdout=asyncio.subprocess.DEVNULL,
+                                                 stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+            if not await _wait_until_up(base_url):
+                raise DeployError("Ollama didn't start. Open the Ollama app and try again.")
+        if model:
+            yield _event("load", f"Loading {model}")
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=300.0)) as client:
+                response = await client.post(f"{OLLAMA_ROOT}/api/generate",
+                                             json={"model": model, "keep_alive": "15m"})
+                if response.status_code >= 400:
+                    raise DeployError(f"Ollama couldn't load {model}: {response.text[:200]}")
+    else:
+        raise DeployError("Atlas can only start LM Studio or Ollama. Start your model server, "
+                          "or pick another model in Settings → Models.")
+    yield _event("ready", f"{model or 'The local model'} is ready")
 
 
 # ------------------------------------------------------------------------------- mlx
@@ -273,10 +346,130 @@ def _use(base_url: str, model: str, runtime: str) -> None:
                                 "LOCAL_LLM_RUNTIME": runtime})
 
 
+# ------------------------------------------------------------------ GGUF import into Ollama
+# Ollama's `hf.co/<repo>:<tag>` pull only accepts standard quantization names (Q4_K_M, IQ3_XS...).
+# Repos that name files differently ("model-Q4.gguf"), and GGUF files already on disk, are
+# imported instead: hash each file, push it as a blob, then /api/create a model from the blobs.
+
+def ollama_name(base: str, tag: str = "latest") -> str:
+    clean = lambda text: re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-._") or "model"
+    return f"{clean(base)[:60]}:{clean(tag)[:30]}"
+
+
+def gguf_ref_name(ref: str) -> str:
+    """Ollama model name for a gguf:<repo>:<quant> or file:<path> ref."""
+    if ref.startswith("file:"):
+        path = Path(ref[5:])
+        stem = re.sub(r"(?:-\d{5}-of-\d{5})$", "", path.stem)
+        return ollama_name(stem)
+    repo, _, quant = ref[5:].rpartition(":")
+    return ollama_name(repo.split("/")[-1].removesuffix("-GGUF").removesuffix("-gguf"), quant)
+
+
+async def _download(url: str, target: Path, label: str) -> AsyncIterator[dict]:
+    if target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_suffix(target.suffix + ".part")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as client:
+        async with client.stream("GET", url) as response:
+            if response.status_code >= 400:
+                raise DeployError(f"Could not download {label} ({response.status_code}).")
+            total = int(response.headers.get("content-length") or 0) or None
+            done = 0
+            with partial.open("wb") as out:
+                async for chunk in response.aiter_bytes(1 << 20):
+                    out.write(chunk)
+                    done += len(chunk)
+                    yield _event("download", f"Downloading {label}", done, total)
+    partial.rename(target)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def import_gguf(paths: list[Path], name: str) -> AsyncIterator[dict]:
+    """Create an Ollama model from local GGUF file(s) (one, or every shard of a split model)."""
+    if not await ollama_running():
+        raise DeployError("Ollama isn't running. Start it from Atlas or install it from ollama.com.")
+    files: dict[str, str] = {}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None, write=None)) as client:
+        for path in paths:
+            if not path.is_file() or path.suffix.lower() != ".gguf":
+                raise DeployError(f"{path} is not a GGUF file.")
+            yield _event("verify", f"Checking {path.name}")
+            digest = "sha256:" + await asyncio.to_thread(_sha256, path)
+            if (await client.head(f"{OLLAMA_ROOT}/api/blobs/{digest}")).status_code != 200:
+                yield _event("download", f"Copying {path.name} into Ollama")
+                size = path.stat().st_size
+
+                async def body(path=path, size=size):
+                    sent = 0
+                    with path.open("rb") as f:
+                        while chunk := f.read(8 << 20):
+                            sent += len(chunk)
+                            yield chunk
+
+                response = await client.post(f"{OLLAMA_ROOT}/api/blobs/{digest}", content=body(),
+                                             headers={"Content-Length": str(size)})
+                if response.status_code >= 400:
+                    raise DeployError(f"Ollama would not accept {path.name} ({response.status_code}).")
+            files[path.name] = digest
+        async with client.stream("POST", f"{OLLAMA_ROOT}/api/create",
+                                 json={"model": name, "files": files, "stream": True}) as response:
+            if response.status_code >= 400:
+                raise DeployError(f"Ollama could not create {name} ({response.status_code}).")
+            async for line in response.aiter_lines():
+                try:
+                    item = json.loads(line) if line.strip() else {}
+                except ValueError:
+                    continue
+                if item.get("error"):
+                    raise DeployError(f"Ollama: {item['error']}")
+                if item.get("status"):
+                    yield _event("verify", str(item["status"]).capitalize())
+
+
+async def deploy_gguf(ref: str) -> AsyncIterator[dict]:
+    """gguf:<repo>:<quant> downloads that quant's file(s) from Hugging Face; file:<path> uses a
+    GGUF already on disk (a split model's first shard brings its siblings)."""
+    name = gguf_ref_name(ref)
+    if name in await ollama_installed():
+        return
+    if ref.startswith("file:"):
+        first = Path(ref[5:]).expanduser()
+        shard = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", first.name)
+        paths = sorted(first.parent.glob(first.name[:shard.start()] + "-*-of-" + shard.group(2) + ".gguf")) \
+            if shard else [first]
+    else:
+        import model_hub  # model_hub imports this module
+        repo, _, quant = ref[5:].rpartition(":")
+        names = await model_hub.gguf_files(repo, quant)
+        folder = data_dir() / "gguf" / repo.replace("/", "--")
+        paths = []
+        for filename in names:
+            target = folder / Path(filename).name
+            async for event in _download(f"{HF}/{repo}/resolve/main/{filename}", target, Path(filename).name):
+                yield event
+            paths.append(target)
+    async for event in import_gguf(paths, name):
+        yield event
+
+
 async def deploy(runtime: str, ref: str, activate: bool = True) -> AsyncIterator[dict]:
     """Download (if needed), start, and select one model. Yields progress events, ending
     with {"phase": "ready", ...} or raising DeployError."""
-    if runtime == "ollama":
+    if runtime == "ollama" and ref.startswith(("gguf:", "file:")):
+        async for event in deploy_gguf(ref):
+            yield event
+        if activate:
+            _use(f"{OLLAMA_ROOT}/v1", gguf_ref_name(ref), "ollama")
+    elif runtime == "ollama":
         if ref not in await ollama_installed():
             async for event in pull_ollama(ref):
                 yield event

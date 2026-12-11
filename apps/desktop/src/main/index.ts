@@ -15,6 +15,7 @@ import { isTrustedRendererUrl } from './renderer-origin.mjs'
 import icon from '../../resources/icon.png?asset'
 import { checkOllamaHealth, createLocalRuntimeManager } from './localRuntime'
 import { checkForUpdate, type UpdateTargets } from './updateCheck'
+import { dictate, dictateHelper } from './dictate'
 
 interface DocumentSaveRequest {
   draftId: string
@@ -665,6 +666,23 @@ app.whenReady().then(async () => {
     assertTrustedMainFrame(event)
     if (!(bytes instanceof Uint8Array)) throw new Error('Expected PDF bytes')
     return savePdfBytes(bytes, typeof name === 'string' ? name : 'document')
+  })
+  ipcMain.handle('voice:apple-available', (event) => {
+    assertTrustedMainFrame(event)
+    return dictateHelper() !== null
+  })
+  ipcMain.handle('voice:dictate', (event, wav: unknown, locale: unknown) => {
+    assertTrustedMainFrame(event)
+    if (!(wav instanceof Uint8Array) || wav.byteLength > 50 * 1024 * 1024) throw new Error('Expected WAV audio')
+    return dictate(wav, typeof locale === 'string' ? locale : undefined)
+  })
+  ipcMain.handle('choose-folder', async (event, title: unknown) => {
+    assertTrustedMainFrame(event)
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: typeof title === 'string' ? title.slice(0, 120) : 'Choose a folder',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    return canceled ? null : (filePaths[0] ?? null)
   })
   ipcMain.handle('choose-document-destination', (event, draftId: string, filename: string) => {
     assertTrustedMainFrame(event)

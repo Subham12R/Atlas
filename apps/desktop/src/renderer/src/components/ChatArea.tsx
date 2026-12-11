@@ -1,13 +1,15 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
-import { BrainCircuit, Check, ChevronDown, ChevronRight, Download, FileText, PanelRight, SlidersHorizontal, RotateCcw, Search, Sparkles } from 'lucide-react'
+import { BrainCircuit, Check, ChevronDown, ChevronRight, Download, FileText, Loader2, PanelRight, SlidersHorizontal, Search, ShieldCheck, Sparkles, Star } from 'lucide-react'
+import { getDefaultModel, getFavouriteModels, setDefaultModel as saveDefaultModel, toggleFavouriteModel } from '@/lib/model-prefs'
+import { AnimatePresence } from 'motion/react'
+import { answerApproval } from '@/lib/api'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown,
   Share01Icon,
   Message01Icon,
-  Copy01Icon
 } from '@hugeicons/core-free-icons'
 import { cn } from '@/lib/utils'
 import { documentPage, downloadMarkdown, loadDocuments } from '@/lib/documents'
@@ -29,8 +31,11 @@ import { ActivityToaster } from '@/components/compose/activity-toasts'
 import { CitationPill, SourcesStrip } from '@/components/compose/inline-citations'
 import { AiEffortSlider } from '@/components/compose/effort-slider'
 import { ContextMeter, ContextRing, type ContextKind } from '@/components/compose/context-meter'
-import { contextWindow, estimateTokens } from '@/lib/context-window'
-import { buildEvidence, citedIds, groundingOf, type Evidence } from '@/lib/evidence'
+import { ReplyActions, type AgentDetails } from '@/components/compose/reply-actions'
+import { estimateTokens, useContextWindow } from '@/lib/context-window'
+import { compactableMessages, conversationHistory, type Compaction } from '@/lib/conversation'
+import { FOCUS_COMPOSER_EVENT } from '@/lib/shortcuts'
+import { buildEvidence, citedIds, groundingOf, normalizeCitations, type Evidence } from '@/lib/evidence'
 import { useToasts, toastsFor } from '@/lib/toasts'
 import { spring } from '@/lib/motion'
 import { Task, TaskTrigger, TaskContent, TaskItem } from '@/components/ai/task'
@@ -58,6 +63,8 @@ import { Switch } from '@/components/ui/switch'
 export interface MessageFileAttachment {
   kind: 'file'
   name: string
+  /** Characters of text the file added to the prompt, for the context meter. */
+  chars?: number
 }
 
 export interface MessageImageAttachment {
@@ -148,6 +155,10 @@ export interface Message {
   document?: MessageDocument
   /** Tool permission card requested by Auto routing before running external/app tools. */
   toolApproval?: ToolApproval
+  /** The local model server was off when this turn was sent: offer to start it. */
+  localOffline?: LocalOfflineCard
+  /** App changes (send, create, delete) the agent asked to make in this reply. */
+  appApprovals?: AppApproval[]
   /** Server-issued web sources, shown only when the final answer cites their IDs. */
   sources?: { title: string; url: string; source_id?: string; snippet?: string; host?: string; fetched?: boolean; published_date?: string; score?: number }[]
   queries?: string[]
@@ -172,6 +183,27 @@ export interface Message {
   tool?: string
 }
 
+export interface AppApproval {
+  runId: string
+  callId: string
+  tool: string
+  app: string
+  summary: string
+  arguments: string
+  status: 'pending' | 'sending' | 'approved' | 'declined'
+  /** Ran without asking (permission mode "Don't ask"). */
+  automatic?: boolean
+}
+
+export interface LocalOfflineCard {
+  app: string
+  model: string | null
+  status: 'idle' | 'starting' | 'ready' | 'failed'
+  detail?: string
+  /** A cloud model is configured, so "Use cloud this time" can work. */
+  cloudAvailable: boolean
+}
+
 export interface Chat {
   id: string
   title: string
@@ -191,6 +223,10 @@ export interface Chat {
   /** The in-flight request is generating an image -- shows a 4:3 skeleton
    * instead of the text "Thinking..." indicator while isSending is true. */
   isGeneratingImage?: boolean
+  /** Older turns folded into a brief that later turns carry instead (context compaction). */
+  compaction?: Compaction | null
+  /** A compaction is running. */
+  isCompacting?: boolean
 }
 
 interface ChatAreaProps {
@@ -216,9 +252,14 @@ interface ChatAreaProps {
   onStopSending: (chatId: string) => void
   /** Regenerates this assistant reply in place. */
   onRetryMessage?: (messageId: string) => void
+  /** Fold older messages into the chat's brief now (context compaction). */
+  onCompactChat?: (chatId: string) => void
   onPlanStatus?: (messageId: string, status: PlanStatus) => void
   /** Handles user permission choice for an Auto tool approval card. */
   onToolApprovalDecision?: (messageId: string, decision: 'allow_once' | 'always_allow' | 'deny') => void
+  /** The local-model card's buttons: start the local server, or answer with cloud once. */
+  onLocalModelAction?: (messageId: string, action: 'load' | 'cloud') => void
+  onAppApprovalStatus?: (messageId: string, callId: string, status: AppApproval['status']) => void
   /** Returns an opener when a memory recall's thread maps to another chat. */
   openThread?: (threadId: string) => (() => void) | undefined
   /** Opens Settings (the connect-tools strip needs a Composio key first). */
@@ -344,6 +385,11 @@ function ModelProviderLogo({ provider, model, size = 15 }: {
 /** Collapsible reasoning-trace panel, shown above the reply when a provider
  * supplies one. No adapter populates `thinking` yet -- this stays inert
  * (renders nothing) until reasoning-model streaming is wired up. */
+const PROVIDER_NAMES: Record<string, string> = {
+  local: 'Local (on this computer)', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini',
+  openrouter: 'OpenRouter', custom: 'Custom endpoint'
+}
+
 const FALLBACK_REASONS: Record<string, string> = {
   unavailable: 'was busy or rate-limited',
   model_not_found: "isn't available",
@@ -647,6 +693,142 @@ function DocumentMessageCard({
   )
 }
 
+function LocalModelCard({
+  card,
+  onAction
+}: {
+  card: LocalOfflineCard
+  onAction?: (action: 'load' | 'cloud') => void
+}): React.JSX.Element {
+  const name = card.model ? card.model.split('/').pop() : null
+  const starting = card.status === 'starting'
+  return (
+    <div data-testid="local-model-card"
+      className="my-1.5 w-full max-w-md rounded-2xl border border-black/[0.08] bg-[#FAFAFA] p-3.5 dark:border-white/[0.09] dark:bg-background">
+      <div className="flex items-start gap-2.5">
+        <RuneIcon name="glassServer" size={18} className="mt-0.5 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-semibold text-[#18181B] dark:text-foreground">
+            {card.status === 'ready' ? `${name ?? card.app} is running` : `${card.app} isn't running`}
+          </p>
+          <p className="mt-0.5 text-xs leading-relaxed text-[#71717A] dark:text-muted-foreground" aria-live="polite">
+            {card.status === 'idle' && `Load ${name ?? 'your local model'} to answer this message${card.cloudAvailable ? ', or send it to a cloud model this time' : ''}.`}
+            {starting && (card.detail || `Starting ${card.app}…`)}
+            {card.status === 'ready' && 'Answering your message now.'}
+            {card.status === 'failed' && (card.detail || `Couldn't start ${card.app}.`)}
+          </p>
+          {(card.status === 'idle' || card.status === 'failed' || starting) && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <button type="button" disabled={starting} onClick={() => onAction?.('load')}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#18181B] px-3 text-xs font-medium text-white disabled:opacity-60 dark:bg-white dark:text-[#18181B]">
+                {starting && <Loader2 size={12} className="animate-spin" />}
+                {starting ? 'Loading…' : card.status === 'failed' ? 'Try again' : `Load ${name ?? 'model'}`}
+              </button>
+              {card.cloudAvailable && !starting && (
+                <button type="button" onClick={() => onAction?.('cloud')}
+                  className="inline-flex h-7 items-center rounded-full border border-black/[0.1] px-3 text-xs font-medium text-[#27272A] hover:bg-black/[0.04] dark:border-white/[0.12] dark:text-foreground dark:hover:bg-white/[0.06]">
+                  Use cloud this time
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Pretty, bounded view of the arguments an app change will run with. */
+function approvalDetails(raw: string): [string, string][] {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return Object.entries(parsed).slice(0, 8).map(([key, value]) => [
+      key.replace(/_/g, ' '),
+      (typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 400)
+    ])
+  } catch {
+    return raw ? [['details', raw.slice(0, 400)]] : []
+  }
+}
+
+/** Expands above the composer while the agent waits for the user to allow an app change. */
+function AppApprovalPanel({ approval, onStatus }: {
+  approval: AppApproval
+  onStatus: (status: AppApproval['status']) => void
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const details = approvalDetails(approval.arguments)
+  const answer = async (approved: boolean): Promise<void> => {
+    setError(null)
+    onStatus('sending')
+    try {
+      await answerApproval(approval.runId, approval.callId, approved)
+      onStatus(approved ? 'approved' : 'declined')
+    } catch (err) {
+      setError(friendlyErrorMessage(err, 'Could not send your answer. Try again.'))
+      onStatus('pending')
+    }
+  }
+  const busy = approval.status === 'sending'
+  return (
+    <motion.div
+      data-testid="app-approval-panel"
+      initial={{ opacity: 0, height: 0, y: 8 }}
+      animate={{ opacity: 1, height: 'auto', y: 0 }}
+      exit={{ opacity: 0, height: 0, y: 8 }}
+      transition={spring.smooth}
+      className="overflow-hidden"
+    >
+      <div className="mb-2 rounded-2xl border border-amber-500/25 bg-amber-50/70 p-3 shadow-sm dark:border-amber-400/20 dark:bg-amber-400/[0.06]">
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-amber-700/80 dark:text-amber-300/80">
+              Allow a change in {approval.app ? approval.app[0].toUpperCase() + approval.app.slice(1) : 'a connected app'}?
+            </p>
+            <p className="mt-0.5 text-[13.5px] font-medium leading-snug text-foreground">{approval.summary}</p>
+            {details.length > 0 && (
+              <button type="button" onClick={() => setOpen((v) => !v)}
+                className="mt-1 inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                <ChevronRight className={cn('h-3 w-3 transition-transform', open && 'rotate-90')} />
+                {open ? 'Hide details' : 'Show exactly what will be sent'}
+              </button>
+            )}
+            <AnimatePresence initial={false}>
+              {open && (
+                <motion.dl
+                  initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
+                  className="mt-1.5 grid max-h-48 grid-cols-[auto_1fr] gap-x-3 gap-y-1 overflow-y-auto rounded-lg bg-background/70 p-2 text-xs"
+                >
+                  <dt className="text-muted-foreground">tool</dt><dd className="font-mono break-all">{approval.tool}</dd>
+                  {details.map(([key, value]) => (
+                    <React.Fragment key={key}>
+                      <dt className="text-muted-foreground">{key}</dt>
+                      <dd className="whitespace-pre-wrap break-words">{value}</dd>
+                    </React.Fragment>
+                  ))}
+                </motion.dl>
+              )}
+            </AnimatePresence>
+            {error && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{error}</p>}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button type="button" disabled={busy} onClick={() => void answer(false)}
+              className="cursor-pointer rounded-lg border border-black/[0.08] px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-black/[0.04] disabled:opacity-50 dark:border-white/[0.1] dark:hover:bg-white/[0.06]">
+              Decline
+            </button>
+            <button type="button" disabled={busy} onClick={() => void answer(true)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#18181B] px-3 py-1 text-xs font-medium text-white hover:bg-[#27272A] disabled:opacity-50 dark:bg-foreground dark:text-card dark:hover:bg-white">
+              {busy && <Loader2 className="h-3 w-3 animate-spin" />}Allow
+            </button>
+          </div>
+        </div>
+      </div>
+    </motion.div>
+  )
+}
+
 function ToolPermissionCard({
   approval,
   onDecision
@@ -733,8 +915,11 @@ export default function ChatArea({
   onMessageRevealed,
   onStopSending,
   onRetryMessage,
+  onCompactChat,
   onPlanStatus,
   onToolApprovalDecision,
+  onLocalModelAction,
+  onAppApprovalStatus,
   openThread,
   onOpenSettings,
   documentPanelOpen,
@@ -743,7 +928,9 @@ export default function ChatArea({
   onOpenDocument,
   onOpenDraftAsPdf
 }: ChatAreaProps): React.JSX.Element {
-  const [selectedModel, setSelectedModel] = useState('auto')
+  const [selectedModel, setSelectedModel] = useState(getDefaultModel)
+  const [defaultModel, setDefaultModelState] = useState(getDefaultModel)
+  const [favouriteModels, setFavouriteModels] = useState(getFavouriteModels)
   const profile = useProfile()
   const [isReasoningOpen, setIsReasoningOpen] = useState(false)
   const [reasoning, setReasoning] = useState<ReasoningLevel>(storedReasoning)
@@ -764,6 +951,11 @@ export default function ChatArea({
   const followLatest = useRef(true)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const focus = (): void => promptRef.current?.focus()
+    window.addEventListener(FOCUS_COMPOSER_EVENT, focus)
+    return () => window.removeEventListener(FOCUS_COMPOSER_EVENT, focus)
+  }, [])
 
   // Only providers the user has actually connected (an API key, or "local"
   // which never needs one) show up as pickable models -- everything else
@@ -879,7 +1071,10 @@ export default function ChatArea({
   const currentChatId = activeChat?.id ?? null
   if (currentChatId !== syncedChatId) {
     setSyncedChatId(currentChatId)
-    if (!activeChat || activeChat.autoModel) {
+    if (!activeChat || (activeChat.autoModel && activeChat.messages.length === 0)) {
+      // New chats start on the user's default model.
+      setSelectedModel(defaultModel)
+    } else if (activeChat.autoModel) {
       setSelectedModel('auto')
     } else if (activeChat.provider) {
       setSelectedModel(
@@ -1347,9 +1542,13 @@ export default function ChatArea({
         .map((item) => ({ ...item, thread_id: undefined as string | undefined })) ?? [])
     ].filter((item, index, all) => all.findIndex((other) => other.source_id === item.source_id) === index)
     const evidence = buildEvidence(message)
-    const citedEvidence = citedIds(message.content).map((id) => evidence.get(id)).filter((item): item is Evidence => !!item)
+    const citedEvidence = citedIds(normalizeCitations(message.content, evidence)).map((id) => evidence.get(id)).filter((item): item is Evidence => !!item)
     return (
     <>
+      {message.localOffline && (
+        <LocalModelCard card={message.localOffline}
+          onAction={(action) => onLocalModelAction?.(message.id, action)} />
+      )}
       {message.toolApproval && (
         <ToolPermissionCard
           approval={message.toolApproval}
@@ -1363,7 +1562,7 @@ export default function ChatArea({
             animate={!!message.isNew}
             isStreaming={isStreaming}
             onDone={() => onMessageRevealed(message.id)}
-            render={(text) => parseMarkdownContent(text, isStreaming, message.sources,
+            render={(text) => parseMarkdownContent(normalizeCitations(text, evidence), isStreaming, message.sources,
               [...(fileEvidence ?? []), ...documentEvidence, ...memoryEvidence], evidence)}
           />
         </div>
@@ -1396,60 +1595,105 @@ export default function ChatArea({
         </p>
       )}
       <MemoryUsed memory={message.memory} openThread={openThread} />
+      {message.appApprovals?.some((x) => x.status === 'approved' || x.status === 'declined') && (
+        <ul className="space-y-0.5 text-xs text-muted-foreground" aria-label="Changes in your apps">
+          {message.appApprovals.filter((x) => x.status === 'approved' || x.status === 'declined').map((x) => (
+            <li key={x.callId} className="flex items-center gap-1.5">
+              <span className={cn('h-1.5 w-1.5 rounded-full', x.status === 'approved' ? 'bg-emerald-500' : 'bg-zinc-400')} />
+              {x.status === 'declined' ? 'Declined: ' : x.automatic ? 'Done without asking: ' : 'Approved: '}{x.summary}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="mt-1.5 flex items-center justify-between">
         <span className="text-[10px] text-[#A1A1AA] dark:text-[#71717A]">
           {typeof message.latencyMs === 'number' ? `${(message.latencyMs / 1000).toFixed(1)}s` : ''}
         </span>
         {!isStreaming && (
-          <div className="flex items-center gap-0.5">
-            {retry && (
-              <button
-                type="button"
-                onClick={retry.onClick}
-                // aria-disabled (not disabled) so the explanatory tooltip still shows.
-                aria-disabled={!retry.onClick}
-                className={cn(
-                  'p-1 rounded-md text-[#A1A1AA] dark:text-[#71717A] transition-colors',
-                  retry.onClick
-                    ? 'hover:text-[#27272A] dark:hover:text-foreground hover:bg-[#F4F4F5] dark:hover:bg-muted cursor-pointer'
-                    : 'cursor-not-allowed opacity-40'
-                )}
-                title={retry.blockedReason || 'Retry'}
-                aria-label="Retry response"
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="Copy response"
-              title="Copy response"
-              onClick={() => navigator.clipboard.writeText(message.content)}
-              className="p-1 rounded-md text-[#A1A1AA] dark:text-[#71717A] hover:text-[#27272A] dark:hover:text-foreground hover:bg-[#F4F4F5] dark:hover:bg-muted transition-colors cursor-pointer"
-            >
-              <HugeiconsIcon icon={Copy01Icon} size={13} />
-            </button>
-          </div>
+          <ReplyActions
+            messageId={message.id}
+            content={message.content}
+            title={questionFor(message.id)}
+            retry={retry}
+            onSaveMarkdown={() => downloadMarkdown(questionFor(message.id).slice(0, 60) || 'Atlas reply', message.content)}
+            details={() => agentDetails(message)}
+          />
         )}
       </div>
     </>
     )
   }
 
-  // What the next turn would send: a rough per-kind token count for the context meter.
+  const MODE_LABELS: Record<string, string> = {
+    searchWeb: 'Web search', deepResearch: 'Deep research', thinkLonger: 'Plan', writeCode: 'Write code',
+    draftDocument: 'Draft document', safeTools: 'Tools and apps'
+  }
+  /** The user's question a reply answers (for sharing and file names). */
+  const questionFor = (messageId: string): string => {
+    const messages = activeChat?.messages ?? []
+    const index = messages.findIndex((m) => m.id === messageId)
+    return [...messages.slice(0, Math.max(0, index))].reverse().find((m) => m.sender === 'user')?.content.trim() ?? ''
+  }
+  /** Everything the "View agent details" dialog shows for one reply. */
+  const agentDetails = (message: Message): AgentDetails => {
+    const messages = activeChat?.messages ?? []
+    const index = messages.findIndex((m) => m.id === message.id)
+    const ask = [...messages.slice(0, Math.max(0, index))].reverse().find((m) => m.sender === 'user')
+    const grounding = groundingOf(message)
+    const reasoningMatch = message.routeReason?.match(/\b(none|low|medium|high|max)\s+reasoning\b/i)
+    return {
+      model: message.model || message.provider || 'unknown',
+      provider: PROVIDER_NAMES[message.provider ?? ''] ?? message.provider ?? 'unknown',
+      route: message.routeReason,
+      mode: MODE_LABELS[message.tool ?? ''] ?? (ask?.request?.mode === 'auto' || !ask?.request ? 'Chat' : String(ask.request.mode)),
+      reasoning: reasoningMatch?.[1] ?? ask?.request?.reasoning,
+      latencyMs: message.latencyMs,
+      fallback: message.modelFallback
+        ? `${message.modelFallback.from} → ${message.modelFallback.to} (${FALLBACK_REASONS[message.modelFallback.reason] ?? 'was unavailable'})`
+        : undefined,
+      status: message.runStatus === 'partial' ? `Partial: ${message.runPhase || 'some evidence was unavailable'}` : message.runStatus ? 'Completed' : undefined,
+      context: { kinds: contextKinds, used: contextUsed, window: meterWindow },
+      memory: {
+        hits: (message.memory?.hits ?? []).map((h) => ({ id: h.source_id, text: h.text, when: h.created_at })),
+        facts: message.memory?.facts ?? [],
+        documents: (message.memory?.documents ?? []).map((d) => `${d.name}${d.page ? `, page ${d.page}` : ''}`)
+      },
+      sources: [
+        ...(message.sources ?? []).map((src) => ({ id: src.source_id, title: src.title, host: src.host })),
+        ...(message.attachmentSources ?? []).map((a) => ({ id: a.source_id, title: a.filename, host: a.section }))
+      ],
+      queries: message.queries ?? [],
+      steps: (message.trace ?? []).map((t) => ({ label: t.label, status: t.status, detail: t.detail })),
+      grounding: grounding && grounding.checked
+        ? `${grounding.supported} of ${grounding.checked} cited claims supported${grounding.unsupported ? `, ${grounding.unsupported} not found in sources` : ''}`
+        : undefined
+    }
+  }
+
+  // What the next turn sends, per kind: the same history window Home sends (not the whole
+  // chat), the files and recall the last turn carried, and tool definitions plus results.
   const contextKinds: ContextKind[] = (() => {
     const messages = activeChat?.messages ?? []
+    const sent = conversationHistory(messages, activeChat?.compaction)
     const lastReply = [...messages].reverse().find((m) => m.sender === 'assistant')
+    const lastAsk = [...messages].reverse().find((m) => m.sender === 'user')
     const memory = lastReply?.memory
-    const images = messages.reduce((n, m) => n + (m.attachments?.filter((a) => a.kind === 'image').length ?? 0), 0)
+    const images = (lastAsk?.attachments ?? []).filter((a) => a.kind === 'image').length
+    const fileChars = (lastAsk?.attachments ?? []).reduce((n, a) => n + (a.kind === 'file' ? a.chars ?? 0 : 0), 0)
+    const usedTools = !!(lastReply?.trace?.length || lastReply?.sources?.length || lastReply?.tool)
+    const toolResults = (lastReply?.sources ?? []).map((s) => `${s.title} ${s.snippet ?? ''}`).join(' ') +
+      (lastReply?.trace ?? []).map((t) => `${t.label} ${t.detail ?? ''}`).join(' ')
     return [
       { id: 'sys', name: 'System', tokens: messages.length ? 900 : 0 },
+      { id: 'tools', name: 'Tools', tokens: usedTools ? 1400 + estimateTokens(toolResults) : 0 },
       { id: 'mem', name: 'Memory', tokens: estimateTokens([...(memory?.hits ?? []).map((h) => h.text), ...(memory?.facts ?? [])].join(' ')) },
-      { id: 'files', name: 'Files', tokens: estimateTokens((memory?.documents ?? []).map((d) => d.excerpt).join(' ')) + images * 800 },
-      { id: 'chat', name: 'Chat', tokens: estimateTokens(messages.map((m) => m.content).join(' ')) }
+      { id: 'files', name: 'Files', tokens: Math.ceil(fileChars / 4) + estimateTokens((memory?.documents ?? []).map((d) => d.excerpt).join(' ')) + images * 800 },
+      { id: 'chat', name: 'Chat', tokens: estimateTokens(sent.map((t) => t.content).join(' ')) }
     ]
   })()
   const contextUsed = contextKinds.reduce((sum, kind) => sum + kind.tokens, 0)
+  const canCompact = !!activeChat && !activeChat.isSending && !activeChat.isCompacting &&
+    compactableMessages(activeChat.messages, activeChat.compaction).length >= 2
   const allToasts = useToasts((state) => state.toasts)
   const dismissToast = useToasts((state) => state.dismiss)
   const chatToasts = toastsFor(allToasts, activeChat?.id)
@@ -1460,9 +1704,76 @@ export default function ChatArea({
       activeModels.find((m) => m.provider === effectiveModel) ||
       AUTO_MODEL
   const isAuto = selectedModelObj.id === 'auto'
+  // The newest app change still waiting on the user, shown above the composer.
+  const pendingApproval = (() => {
+    const messages = activeChat?.messages ?? []
+    for (let i = messages.length - 1; i >= Math.max(0, messages.length - 4); i -= 1) {
+      const approval = messages[i].appApprovals?.find((a) => a.status === 'pending' || a.status === 'sending')
+      if (approval) return { messageId: messages[i].id, approval }
+    }
+    return null
+  })()
+  // Auto has no window of its own: measure against the model that answered last.
+  const lastRouted = [...(activeChat?.messages ?? [])].reverse().find((m) => m.sender === 'assistant' && m.provider)
+  const meterProvider = isAuto ? (lastRouted?.provider ?? activeChat?.provider ?? 'local') : selectedModelObj.provider
+  const meterModel = isAuto ? (lastRouted?.model ?? activeChat?.model ?? null) : (selectedModelObj.model || activeChat?.model || null)
+  const meterWindow = useContextWindow(meterProvider, meterModel)
   const visibleModels = activeModels.filter((model) =>
     `${model.name} ${model.model ?? ''} ${model.desc}`.toLowerCase().includes(modelFilter.trim().toLowerCase())
   )
+  const favouriteVisible = visibleModels.filter((m) => favouriteModels.includes(m.id))
+  const otherVisible = visibleModels.filter((m) => !favouriteModels.includes(m.id))
+  const makeDefault = (id: string): void => {
+    const next = defaultModel === id ? 'auto' : id
+    saveDefaultModel(next)
+    setDefaultModelState(next)
+  }
+  const modelRow = (model: (typeof activeModels)[number]): React.JSX.Element => {
+    const favourite = favouriteModels.includes(model.id)
+    const isDefault = defaultModel === model.id
+    return (
+      <div key={model.id} className="group relative flex items-center rounded-lg hover:bg-[#F4F4F5] dark:hover:bg-muted">
+        <button
+          type="button"
+          aria-label={model.name}
+          aria-pressed={selectedModelObj.id === model.id}
+          onClick={() => {
+            setSelectedModel(model.id)
+            setIsModelDropdownOpen(false)
+            setModelFilter('')
+          }}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 p-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <ModelProviderLogo provider={model.provider} model={model.model} size={16} />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <span className="truncate">{model.name}</span>
+              {isDefault && <span className="shrink-0 rounded bg-[#E4E4E7] px-1 py-px text-[9.5px] font-medium text-[#52525B] dark:bg-white/10 dark:text-muted-foreground">Default</span>}
+            </span>
+            {model.model && model.model !== model.name && (
+              <span className="block truncate font-mono text-[10.5px] text-[#A1A1AA]">{model.model}</span>
+            )}
+          </span>
+          {selectedModelObj.id === model.id && <Check size={14} aria-hidden="true" className="shrink-0" />}
+        </button>
+        <span className="flex shrink-0 items-center pr-1">
+          <button type="button" onClick={() => makeDefault(model.id)}
+            aria-label={isDefault ? 'Stop using as default model' : 'Set as default model'}
+            title={isDefault ? 'Default for new chats (click to use Auto)' : 'Set as default for new chats'}
+            className="hidden cursor-pointer rounded-md px-1.5 py-1 text-[10.5px] font-medium text-[#71717A] hover:bg-black/[0.06] hover:text-foreground group-hover:block group-focus-within:block dark:hover:bg-white/10">
+            {isDefault ? 'Unset' : 'Set default'}
+          </button>
+          <button type="button" onClick={() => setFavouriteModels(toggleFavouriteModel(model.id))}
+            aria-label={favourite ? 'Remove from favourites' : 'Add to favourites'}
+            aria-pressed={favourite} title={favourite ? 'Remove from favourites' : 'Add to favourites'}
+            className={cn('cursor-pointer rounded-md p-1 hover:bg-black/[0.06] dark:hover:bg-white/10',
+              favourite ? 'text-amber-500' : 'text-[#A1A1AA] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100')}>
+            <Star size={13} fill={favourite ? 'currentColor' : 'none'} />
+          </button>
+        </span>
+      </div>
+    )
+  }
   const modelPicker = (
     <Popover.Root
       open={isModelDropdownOpen}
@@ -1504,11 +1815,13 @@ export default function ChatArea({
             aria-pressed={isAuto}
             disabled={activeModels.length === 0}
             onClick={() => setSelectedModel('auto')}
-            className="mb-1 flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:hover:bg-muted"
+            className="group mb-1 flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:hover:bg-muted"
           >
             <Sparkles size={16} aria-hidden="true" />
             <span className="min-w-0 flex-1">
-              <span className="block">Auto</span>
+              <span className="flex items-center gap-1.5">Auto
+                {defaultModel === 'auto' && <span className="rounded bg-[#E4E4E7] px-1 py-px text-[9.5px] font-medium text-[#52525B] dark:bg-white/10 dark:text-muted-foreground">Default</span>}
+              </span>
               <span className="block text-[11px] text-[#71717A] dark:text-muted-foreground">
                 {allowCloud ? 'Local first, then connected cloud models' : 'Local models only'}
               </span>
@@ -1539,30 +1852,19 @@ export default function ChatArea({
               className="min-w-0 w-full bg-transparent py-2 text-sm outline-none"
             />
           </div>
-          <div className="mt-1 max-h-64 overflow-y-auto">
-            {visibleModels.length > 0 ? visibleModels.map((model) => (
-              <button
-                key={model.id}
-                type="button"
-                aria-label={model.name}
-                aria-pressed={selectedModelObj.id === model.id}
-                onClick={() => {
-                  setSelectedModel(model.id)
-                  setIsModelDropdownOpen(false)
-                  setModelFilter('')
-                }}
-                className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left text-sm hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-ring dark:hover:bg-muted"
-              >
-                <ModelProviderLogo provider={model.provider} model={model.model} size={16} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{model.name}</span>
-                  {model.model && model.model !== model.name && (
-                    <span className="block truncate font-mono text-[10.5px] text-[#A1A1AA]">{model.model}</span>
-                  )}
-                </span>
-                {selectedModelObj.id === model.id && <Check size={14} aria-hidden="true" />}
-              </button>
-            )) : (
+          <div className="thin-scrollbar -mr-1 mt-1 max-h-72 overflow-y-auto pr-1">
+            {visibleModels.length > 0 ? (
+              <>
+                {favouriteVisible.length > 0 && (
+                  <>
+                    <p className="px-2 pb-0.5 pt-1.5 text-[10.5px] font-medium uppercase tracking-wide text-[#A1A1AA]">Favourites</p>
+                    {favouriteVisible.map(modelRow)}
+                    {otherVisible.length > 0 && <p className="px-2 pb-0.5 pt-2 text-[10.5px] font-medium uppercase tracking-wide text-[#A1A1AA]">All models</p>}
+                  </>
+                )}
+                {otherVisible.map(modelRow)}
+              </>
+            ) : (
               <p className="p-2 text-xs text-[#71717A] dark:text-muted-foreground">
                 {activeModels.length === 0 ? 'No providers connected — add one in Profile > Advanced.' : 'No matching models.'}
               </p>
@@ -1624,7 +1926,7 @@ export default function ChatArea({
                   title="Context window"
                   className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[11px] tabular-nums text-[#71717A] transition-colors hover:bg-[#F4F4F5] hover:text-[#27272A] dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground"
                 >
-                  <ContextRing used={contextUsed} window={contextWindow(selectedModelObj.provider, selectedModelObj.model || activeChat?.model)} />
+                  <ContextRing used={contextUsed} window={meterWindow} />
                 </motion.button>
               </PopoverPrimitive.Trigger>
               <PopoverPrimitive.Portal>
@@ -1632,9 +1934,23 @@ export default function ChatArea({
                   <motion.div initial={{ opacity: 0, y: 6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring.snappy}>
                     <ContextMeter
                       kinds={contextKinds}
-                      window={contextWindow(selectedModelObj.provider, selectedModelObj.model || activeChat?.model)}
-                      modelLabel={isAuto ? 'Auto' : selectedModelObj.name}
-                      action={{ label: 'New chat', onClick: onNewChat }}
+                      window={meterWindow}
+                      modelLabel={isAuto ? `Auto · ${meterModel?.split('/').pop() ?? meterProvider}` : selectedModelObj.name}
+                      actions={[
+                        ...(onCompactChat && activeChat ? [{
+                          label: activeChat.isCompacting ? 'Compacting…' : 'Compact',
+                          quiet: true,
+                          disabled: !canCompact,
+                          title: canCompact
+                            ? 'Summarize older messages into a short brief to free up context'
+                            : 'Nothing older to compact yet',
+                          onClick: () => onCompactChat(activeChat.id)
+                        }] : []),
+                        { label: 'New chat', onClick: onNewChat }
+                      ]}
+                      note={activeChat?.compaction
+                        ? `${activeChat.compaction.messages} earlier messages are summarized into a brief.`
+                        : 'Older messages are summarized automatically when the chat outgrows its history.'}
                     />
                   </motion.div>
                 </PopoverPrimitive.Content>
@@ -1796,7 +2112,7 @@ export default function ChatArea({
                       // otherwise render as its own near-empty bubble alongside the
                       // "Thinking..." indicator below -- skip it until real content
                       // (or an error) lands, since the indicator already covers this state.
-                      if (isStreamingMessage && message.content === '' && !message.thinking && !message.document && !message.toolApproval) return null
+                      if (isStreamingMessage && message.content === '' && !message.thinking && !message.document && !message.toolApproval && !message.localOffline) return null
 
                       return (
                         <div
@@ -1942,9 +2258,6 @@ export default function ChatArea({
                             ) : (
                               <>
                                 <AttachmentBlocks attachments={message.attachments} />
-                                {message.routeReason && (
-                                  <p className="mb-2 text-xs text-muted-foreground">Auto route: {message.routeReason}</p>
-                                )}
                                 {runsApprovedPlan && (
                                   <p className="mb-2 text-xs text-muted-foreground">
                                     {message.tool === 'safeTools'
@@ -2028,6 +2341,15 @@ export default function ChatArea({
       {activeChat && activeChat.messages.length > 0 && (
         <div className="shrink-0 z-10 pt-4 pb-6 px-4 md:px-8">
           <div className="max-w-3xl mx-auto">
+            <AnimatePresence>
+              {pendingApproval && (
+                <AppApprovalPanel
+                  key={pendingApproval.approval.callId}
+                  approval={pendingApproval.approval}
+                  onStatus={(status) => onAppApprovalStatus?.(pendingApproval.messageId, pendingApproval.approval.callId, status)}
+                />
+              )}
+            </AnimatePresence>
             <PromptBox
               ref={promptRef}
               prefill={prefill}

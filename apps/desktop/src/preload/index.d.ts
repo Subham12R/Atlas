@@ -24,6 +24,9 @@ export interface Api {
   renderPdf: (html: string) => Promise<Uint8Array>
   /** Ask where to save, then write the PDF bytes there. */
   savePdf: (bytes: Uint8Array, name: string) => Promise<{ ok: boolean; path?: string; canceled?: boolean }>
+  chooseFolder: (title?: string) => Promise<string | null>
+  appleSpeechAvailable: () => Promise<boolean>
+  dictate: (wav: Uint8Array, locale?: string) => Promise<{ text: string } | { error: string; code: string }>
   chooseDocumentDestination: (draftId: string, filename: string) => Promise<
     { canceled: true } | { canceled: false; token: string; path: string; exists: boolean }
   >

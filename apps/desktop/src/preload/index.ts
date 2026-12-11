@@ -26,6 +26,10 @@ const api = {
   renderPdf: (html: string): Promise<Uint8Array> => ipcRenderer.invoke('docs:render-pdf', html),
   savePdf: (bytes: Uint8Array, name: string): Promise<{ ok: boolean; path?: string; canceled?: boolean }> =>
     ipcRenderer.invoke('docs:save-pdf', bytes, name),
+  chooseFolder: (title?: string): Promise<string | null> => ipcRenderer.invoke('choose-folder', title),
+  appleSpeechAvailable: (): Promise<boolean> => ipcRenderer.invoke('voice:apple-available'),
+  dictate: (wav: Uint8Array, locale?: string): Promise<{ text: string } | { error: string; code: string }> =>
+    ipcRenderer.invoke('voice:dictate', wav, locale),
   chooseDocumentDestination: (draftId: string, filename: string): Promise<
     { canceled: true } | { canceled: false; token: string; path: string; exists: boolean }
   > => ipcRenderer.invoke('choose-document-destination', draftId, filename),

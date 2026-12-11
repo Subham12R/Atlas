@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from 'motion/react'
    a segment per kind of content, with the room left as a faint tail. Pointing at a chip or
    a segment lights that kind and the big number rolls to its share. */
 
-export type ContextKindId = 'sys' | 'mem' | 'files' | 'chat' | 'draft'
+export type ContextKindId = 'sys' | 'tools' | 'mem' | 'files' | 'chat' | 'draft'
 
 export interface ContextKind {
   id: ContextKindId
@@ -55,11 +55,13 @@ const corners = (first: boolean, last: boolean): React.CSSProperties => ({
   borderBottomRightRadius: last ? OUTER : INNER
 })
 
-export function ContextMeter({ kinds, window: windowTokens, modelLabel, action }: {
+export function ContextMeter({ kinds, window: windowTokens, modelLabel, actions = [], note }: {
   kinds: ContextKind[]
   window: number
   modelLabel?: string
-  action?: { label: string; onClick: () => void }
+  actions?: { label: string; onClick: () => void; quiet?: boolean; disabled?: boolean; title?: string }[]
+  /** One line under the figures, e.g. what compaction has folded away. */
+  note?: string
 }): React.JSX.Element {
   const [hot, setHot] = useState<ContextKindId | null>(null)
   const shown = kinds.filter((k) => k.tokens > 0)
@@ -80,8 +82,13 @@ export function ContextMeter({ kinds, window: windowTokens, modelLabel, action }
     <div className="ctx" data-hot={hot || undefined} onPointerLeave={() => setHot(null)}>
       <div className="ctx-head">
         <span className="ctx-title">Context</span>
-        {action && (
-          <button type="button" className="ctx-act" onClick={action.onClick}>{action.label}</button>
+        {actions.length > 0 && (
+          <span className="ctx-acts">
+            {actions.map((a) => (
+              <button key={a.label} type="button" className="ctx-act" data-quiet={a.quiet || undefined}
+                disabled={a.disabled} title={a.title} onClick={a.onClick}>{a.label}</button>
+            ))}
+          </span>
         )}
       </div>
       <div className="ctx-figure" aria-live="polite">
@@ -118,6 +125,7 @@ export function ContextMeter({ kinds, window: windowTokens, modelLabel, action }
         <span>{share}% used{modelLabel ? ` · ${modelLabel}` : ''}</span>
         <span>{fmt(room)} left</span>
       </div>
+      {note && <p className="ctx-note">{note}</p>}
     </div>
   )
 }

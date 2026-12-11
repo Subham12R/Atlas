@@ -12,6 +12,7 @@ class RoutingApiTests(unittest.TestCase):
              patch.object(api.credentials_store, 'get_value',
                           side_effect=lambda key: 'installed:7b' if key == 'LOCAL_LLM_MODEL' else ''), \
              patch.object(api, '_local_base_url', return_value='http://127.0.0.1:11434/v1'), \
+             patch.object(api, '_local_reachable', return_value=True), \
              TestClient(api.app) as client:
             body = {'prompt': 'Fix this function', 'mode': 'auto'}
             self.assertEqual(client.post('/routing/turn', json=body).status_code, 401)
@@ -34,6 +35,7 @@ class RoutingApiTests(unittest.TestCase):
         with patch.object(api, 'API_TOKEN', 'a' * 64), \
              patch.object(api.credentials_store, 'get_value', side_effect=configured), \
              patch.object(api, '_local_base_url', return_value='http://127.0.0.1:11434/v1'), \
+             patch.object(api, '_local_reachable', return_value=True), \
              patch.object(api, '_discover_local_models', return_value=[]), \
              TestClient(api.app) as client:
             headers = {'Authorization': 'Bearer ' + 'a' * 64}
@@ -146,6 +148,7 @@ class RoutingApiTests(unittest.TestCase):
         with patch.object(api, 'API_TOKEN', 'a' * 64), \
              patch.object(api.credentials_store, 'get_value', return_value=''), \
              patch.object(api, '_local_base_url', return_value='http://127.0.0.1:11434/v1'), \
+             patch.object(api, '_local_reachable', return_value=True), \
              patch.object(api, '_discover_local_models', return_value=[]), \
              TestClient(api.app) as client:
             result = client.post('/routing/turn', json={'prompt': 'hello'},
@@ -168,7 +171,7 @@ class RoutingApiTests(unittest.TestCase):
         )
         self.assertEqual(apps_route['tool'], 'safeTools')
         self.assertEqual(apps_route['tool_permission']['scope'], 'apps')
-        self.assertEqual(apps_route['tool_permission']['level'], 'ask')
+        self.assertEqual(apps_route['tool_permission']['level'], 'auto')  # reads are allowed; changes ask per call
 
         deep_route = auto_route.route_turn(
             'Run deep research on React 19 caching', ExecutionMode.AUTO, 'chat',
@@ -185,3 +188,48 @@ class RoutingApiTests(unittest.TestCase):
         self.assertEqual(local_route['tool'], 'safeTools')
         self.assertEqual(local_route['tool_permission']['scope'], 'local_tools')
         self.assertEqual(local_route['tool_permission']['level'], 'auto')
+
+
+class LocalOfflineRoutingTests(unittest.TestCase):
+    """A local server that isn't running must not be routed to; Auto with cloud allowed must
+    actually use cloud for real work."""
+
+    def _client(self, reachable: bool, keys=('OPENAI_API_KEY',)):
+        def value(key):
+            if key == 'LOCAL_LLM_MODEL':
+                return 'google/gemma-4-12b-qat'
+            return 'configured-key' if key in keys else ''
+        stack = [patch.object(api, 'API_TOKEN', 'a' * 64),
+                 patch.object(api.credentials_store, 'get_value', side_effect=value),
+                 patch.object(api, '_local_base_url', return_value='http://localhost:1234/v1'),
+                 patch.object(api, '_local_reachable', return_value=reachable)]
+        for p in stack:
+            p.start()
+            self.addCleanup(p.stop)
+        client = TestClient(api.app)
+        self.addCleanup(client.close)
+        return client, {'Authorization': 'Bearer ' + 'a' * 64}
+
+    def test_offline_local_server_asks_to_load_instead_of_failing(self):
+        client, headers = self._client(reachable=False, keys=())
+        decision = client.post('/routing/turn', json={'prompt': 'hi'}, headers=headers).json()
+        self.assertEqual(decision['state'], 'local_offline')
+        self.assertEqual(decision['local_offline'], {'url': 'http://localhost:1234/v1',
+                                                     'model': 'google/gemma-4-12b-qat', 'app': 'LM Studio'})
+        self.assertIn("LM Studio isn't running", decision['reason'])
+
+    def test_offline_local_with_cloud_allowed_routes_to_cloud(self):
+        client, headers = self._client(reachable=False)
+        decision = client.post('/routing/turn', json={'prompt': 'hi', 'allow_cloud': True}, headers=headers).json()
+        self.assertIn(decision['state'], ('ready', 'degraded'))  # both run; degraded = unsure of intent
+        self.assertEqual(decision['provider'], 'openai')
+        self.assertIn('local_offline', decision)
+
+    def test_cloud_allowed_sends_real_work_to_cloud_and_keeps_quick_chat_local(self):
+        client, headers = self._client(reachable=True)
+        quick = client.post('/routing/turn', json={'prompt': 'hi', 'allow_cloud': True}, headers=headers).json()
+        self.assertEqual(quick['provider'], 'local')
+        work = client.post('/routing/turn', json={'prompt': 'Compare these two papers', 'allow_cloud': True,
+                                                   'has_attachments': True}, headers=headers).json()
+        self.assertEqual(work['provider'], 'openai')
+        self.assertIn('cloud allowed for this task', work['reason'])

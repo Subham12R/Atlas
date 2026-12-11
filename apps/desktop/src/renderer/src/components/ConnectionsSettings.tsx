@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { motion } from 'motion/react'
-import { Eye, EyeOff } from 'lucide-react'
+import { Check, Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import {
@@ -11,6 +11,7 @@ import { connectToolkit, toolkitMeta } from '@/lib/connections'
 import { ToolkitTile } from './ConnectTools'
 import { EmptyState } from '@/components/ui/rune-icon'
 import { SettingsRow, SettingsSection } from './settings/SettingsLayout'
+import { PermissionModePicker } from './settings/PermissionMode'
 
 /** Settings card: the Composio key, and connect / disconnect per app. */
 export default function ConnectionsSettings(): React.JSX.Element {
@@ -59,7 +60,7 @@ export default function ConnectionsSettings(): React.JSX.Element {
     setBusy(toolkit.slug)
     try {
       if (toolkit.connected) {
-        if (!window.confirm(`Disconnect ${toolkit.name}? Atlas will stop reading from it until you connect it again.`)) return
+        if (!window.confirm(`Disconnect ${toolkit.name}? Atlas will stop using it until you connect it again.`)) return
         await disconnectToolkit(toolkit.slug)
       } else {
         const connected = await connectToolkit(toolkit, message => setAppError({ slug: toolkit.slug, message }))
@@ -78,7 +79,7 @@ export default function ConnectionsSettings(): React.JSX.Element {
   return (
     <div className="space-y-10">
       <SettingsSection title="Composio"
-        description={<>Atlas links your apps through Composio. Get a key at <button type="button" className="underline underline-offset-2" onClick={() => window.open('https://platform.composio.dev', '_blank', 'noopener')}>platform.composio.dev</button>. In Tools mode Atlas can read from connected apps; it can&apos;t send, post or delete anything.</>}>
+        description={<>Atlas links your apps through Composio. Get a key at <button type="button" className="underline underline-offset-2" onClick={() => window.open('https://platform.composio.dev', '_blank', 'noopener')}>platform.composio.dev</button>. Atlas reads connected apps when your question needs them. Before it sends, creates or deletes anything it asks you, unless you set the permission mode to Don&apos;t ask.</>}>
         <SettingsRow title="API key" badge="Stored on this Mac"
           description={status?.configured ? 'Connected. Remove it to stop all app access.' : "Paste a Platform Project API key (starts with ak_) from platform.composio.dev → Project Settings → API Keys. Connect/Consumer keys (ck_), User (uak_), and Org (oak_) keys won't work."}
           stacked={!status?.configured}>
@@ -107,28 +108,47 @@ export default function ConnectionsSettings(): React.JSX.Element {
       </SettingsSection>
       {error && <p role="alert" className="text-xs leading-relaxed break-words text-red-600 dark:text-red-400">{error}</p>}
 
-      <SettingsSection title="Apps" description={status?.configured ? `${connectedCount} of ${status.toolkits.length} connected. Sign-in happens on each app's own page in your browser.` : undefined}>
+      <SettingsSection title="Apps"
+        description={status?.configured ? `${connectedCount} of ${status.toolkits.length} connected. You sign in on each app's own page in your browser.` : undefined}
+        action={status?.configured && connectedCount > 0 ? <PermissionModePicker /> : undefined}>
         {!status ? (
           error ? null : <p className="text-xs text-[#A1A1AA]">Loading…</p>
         ) : !status.configured ? (
           <EmptyState icon="glassLink" title="No apps connected yet" description="Add your Composio key above, then connect Gmail, Calendar, Drive, Slack, Notion and more." />
-        ) : status.toolkits.map((toolkit, index) => (
-          <motion.div key={toolkit.slug} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: index * 0.02 }}>
-            <SettingsRow title={<span className="flex items-center gap-2.5"><ToolkitTile toolkit={toolkit} size={28} />{toolkit.name}</span>}
-              description={toolkit.connected
-                ? <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Connected · read-only</span>
-                : toolkitMeta(toolkit.slug).description}>
-              <button type="button" disabled={busy !== null} onClick={() => void toggle(toolkit)}
-                className={cn('h-8 rounded-lg px-3 text-xs font-medium disabled:opacity-50',
-                  toolkit.connected
-                    ? 'border border-black/[0.08] text-[#52525B] hover:text-red-600 dark:border-white/[0.1] dark:text-muted-foreground'
-                    : 'bg-[#27272A] text-white dark:bg-foreground dark:text-card')}>
-                {busy === toolkit.slug ? '…' : toolkit.connected ? 'Disconnect' : 'Connect'}
-              </button>
-            </SettingsRow>
-            {appError?.slug === toolkit.slug && <p role="alert" className="pb-3 text-xs leading-relaxed text-red-600 dark:text-red-400">{appError.message}</p>}
-          </motion.div>
-        ))}
+        ) : (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {status.toolkits.map((toolkit, index) => (
+              <motion.div key={toolkit.slug} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}
+                transition={{ ...spring.smooth, delay: index * 0.02 }}
+                className="group flex min-w-0 items-center gap-3 rounded-xl border border-black/[0.08] bg-white px-3.5 py-3 transition-colors hover:border-black/[0.14] dark:border-white/[0.08] dark:bg-white/[0.02] dark:hover:border-white/[0.16]">
+                <ToolkitTile toolkit={toolkit} size={32} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-semibold text-[#18181B] dark:text-foreground">{toolkit.name}</p>
+                  <p className="truncate text-[11px] text-[#71717A] dark:text-muted-foreground" title={toolkitMeta(toolkit.slug).description}>
+                    {toolkitMeta(toolkit.slug).description}
+                  </p>
+                  {appError?.slug === toolkit.slug && <p role="alert" className="mt-0.5 text-[11px] leading-snug text-red-600 dark:text-red-400">{appError.message}</p>}
+                </div>
+                {toolkit.connected ? (
+                  <span className="relative flex shrink-0 items-center">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 transition-opacity group-hover:opacity-0 dark:text-emerald-400">
+                      <Check className="h-3.5 w-3.5" /> Active
+                    </span>
+                    <button type="button" disabled={busy !== null} onClick={() => void toggle(toolkit)}
+                      className="absolute right-0 cursor-pointer whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-red-600 opacity-0 transition-opacity hover:bg-red-50 focus:opacity-100 group-hover:opacity-100 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/30">
+                      {busy === toolkit.slug ? '…' : 'Disconnect'}
+                    </button>
+                  </span>
+                ) : (
+                  <button type="button" disabled={busy !== null} onClick={() => void toggle(toolkit)}
+                    className="h-8 shrink-0 cursor-pointer rounded-lg bg-[#18181B] px-3.5 text-xs font-medium text-white hover:bg-[#27272A] disabled:opacity-50 dark:bg-foreground dark:text-card">
+                    {busy === toolkit.slug ? 'Opening…' : 'Connect'}
+                  </button>
+                )}
+              </motion.div>
+            ))}
+          </div>
+        )}
       </SettingsSection>
     </div>
   )

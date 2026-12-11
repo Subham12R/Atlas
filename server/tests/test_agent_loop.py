@@ -124,20 +124,24 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         source_event = next(event for event in events if event['type'] == 'source.found')
         self.assertNotIn('text', source_event['source'])
 
-    async def test_malformed_arguments_and_tool_errors_fail_closed(self):
+    async def test_malformed_arguments_and_tool_errors_go_back_to_the_model(self):
         registry = ToolRegistry([ToolSpec(name='web_search', input_model=Input, handler=echo)])
-        adapter = FakeAdapter([AdapterTurn('', (ToolCall('bad', 'web_search', '{'),))])
-        with patch('agents.runner.default_registry', return_value=registry), self.assertRaises(ValueError):
-            await run_tool_loop(adapter, 'question', self.context(), lambda event: None)
+        adapter = FakeAdapter([AdapterTurn('', (ToolCall('bad', 'web_search', '{'),)), AdapterTurn('recovered')])
+        with patch('agents.runner.default_registry', return_value=registry):
+            self.assertEqual(await run_tool_loop(adapter, 'question', self.context(), lambda event: None),
+                             'recovered')
 
         async def fail(ctx, params): raise RuntimeError('private failure detail')
         registry = ToolRegistry([ToolSpec(name='web_search', input_model=Input, handler=fail)])
-        adapter = FakeAdapter([AdapterTurn('', (ToolCall('c1', 'web_search', '{"query":"q"}'),))])
+        adapter = FakeAdapter([AdapterTurn('', (ToolCall('c1', 'web_search', '{"query":"q"}'),)),
+                               AdapterTurn('answered without it')])
         events = []
-        with patch('agents.runner.default_registry', return_value=registry), self.assertRaises(RuntimeError):
-            await run_tool_loop(adapter, 'question', self.context(), events.append)
+        with patch('agents.runner.default_registry', return_value=registry):
+            answer = await run_tool_loop(adapter, 'question', self.context(), events.append)
+        self.assertEqual(answer, 'answered without it')
         failure = next(event for event in events if event['type'] == 'tool.failed')
         self.assertNotIn('private failure detail', str(failure))
+        self.assertNotIn('private failure detail', str(adapter.messages))
 
     async def test_parallel_read_calls_are_bounded_at_three(self):
         running = 0
@@ -175,15 +179,22 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 await task
         self.assertEqual(len(adapter.messages), 1)
 
-    async def test_round_and_call_budgets_stop_the_loop(self):
+    async def test_round_and_call_budgets_end_with_an_answer_from_gathered_evidence(self):
         calls = [ToolCall(f'c{i}', 'web_search', '{"query":"q"}') for i in range(4)]
-        adapter = FakeAdapter([AdapterTurn('', (call,)) for call in calls])
         registry = ToolRegistry([ToolSpec(name='web_search', input_model=Input, handler=echo)])
-        with patch('agents.runner.default_registry', return_value=registry), self.assertRaisesRegex(ValueError, 'round'):
-            await run_tool_loop(adapter, 'question', self.context(), lambda event: None)
-        adapter = FakeAdapter([AdapterTurn('', tuple(calls + [ToolCall('c5', 'web_search', '{}'),
-                                                               ToolCall('c6', 'web_search', '{}'),
-                                                               ToolCall('c7', 'web_search', '{}')]))])
+        adapter = FakeAdapter([AdapterTurn('', (call,)) for call in calls] + [AdapterTurn('best effort')])
+        context = self.context()
+        with patch('agents.runner.default_registry', return_value=registry):
+            self.assertEqual(await run_tool_loop(adapter, 'question', context, lambda event: None), 'best effort')
+        self.assertEqual(context.degraded_reason, 'tool limit reached')
+        # Too many calls at once: no tool runs, and the final turn offers no tools.
+        many = tuple(calls + [ToolCall(f'c{i}', 'web_search', '{}') for i in range(5, 8)])
+        adapter = FakeAdapter([AdapterTurn('', many), AdapterTurn('answer without tools')])
+        with patch('agents.runner.default_registry', return_value=registry):
+            self.assertEqual(await run_tool_loop(adapter, 'question', self.context(), lambda event: None),
+                             'answer without tools')
+        # An empty final answer still fails the run.
+        adapter = FakeAdapter([AdapterTurn('', many), AdapterTurn('')])
         with patch('agents.runner.default_registry', return_value=registry), self.assertRaisesRegex(ValueError, 'budget'):
             await run_tool_loop(adapter, 'question', self.context(), lambda event: None)
 

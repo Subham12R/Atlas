@@ -20,9 +20,16 @@ _WEB = re.compile(
 
 # Signals that a turn needs connected-app access, deep research, or local tools.
 _APPS = re.compile(
-    r'\b(my (?:gmail|email|emails|inbox|calendar|meetings|schedule|(?:google )?drive|slack|channels|'
-    r'notion|github|prs|pull requests|issues|linear|outlook)|'
-    r'(?:check|read|search|summarize) (?:my )?(?:gmail|emails|inbox|calendar|slack|notion|outlook))\b',
+    r'\b(my (?:gmail|email|emails|mail|inbox|calendar|meetings?|schedule|agenda|events?|(?:google )?drive|docs|'
+    r'sheets|files|slack|channels?|dms?|notion|pages|github|repos?|prs|pull requests|issues|tickets|linear|outlook|'
+    r'jira|asana|tasks|todos?)|'
+    r'(?:in|on|from|to) (?:gmail|google calendar|google drive|slack|notion|github|linear|outlook|jira|asana)\b|'
+    r'(?:check|read|search|summari[sz]e|find|list|show) (?:my |the |recent |latest |unread )*'
+    r'(?:gmail|e-?mails?|inbox|calendar|meetings?|slack|notion|outlook|issues|prs|pull requests|tickets|events?)|'
+    r'(?:unread|new) (?:e-?mails?|messages)|'
+    r'(?:send|draft|write|reply to|forward) (?:an? |the |this |that )?(?:email|e-mail|mail|message|dm|reply)|'
+    r'(?:create|add|schedule|book|move|cancel|reschedule) (?:an? |the |this |that )?(?:calendar )?(?:event|meeting|invite|call)|'
+    r'(?:create|add|update|open|close|comment on) (?:an? |the |this |that )?(?:notion page|github issue|linear issue|issue|ticket|pr|task))\b',
     re.I,
 )
 _DEEP_RESEARCH = re.compile(
@@ -76,18 +83,30 @@ def route_turn(prompt: str, mode: ExecutionMode, agent_mode: str,
     web = is_auto_chat and (needs_web(prompt) or follows_search)
     tool, tool_permission, state, reason = None, None, decision.state, decision.reason
 
+    if is_auto_chat and chosen and needs_apps(prompt) and apps_configured and 'tools' not in chosen.capabilities:
+        # Connected apps need native tool calls: prefer a model that has them.
+        tooled = [c for c in pool if 'tools' in c.capabilities]
+        retry = choose_model(prompt, requested, tooled, policy, preference) if tooled else None
+        if retry and retry.provider:
+            decision = retry
+            chosen = next(c for c in tooled if (c.provider, c.model) == (retry.provider, retry.model))
+            state, reason = retry.state, retry.reason + '; switched to a model that can use apps'
+
     if is_auto_chat and chosen:
         has_tools_cap = 'tools' in chosen.capabilities
         if needs_apps(prompt):
             if apps_configured and has_tools_cap:
                 tool = 'safeTools'
+                # Reading is allowed once the app is connected; changes are confirmed per call.
                 tool_permission = {
                     'scope': 'apps',
-                    'label': 'Read connected apps',
-                    'reason': 'Needs read-only access to your connected apps.',
-                    'level': 'ask',
+                    'label': 'Use connected apps',
+                    'reason': 'Reads your connected apps; any change waits for your OK.',
+                    'level': 'auto',
                 }
                 reason += '; needs connected apps'
+            elif apps_configured:
+                reason += '; needs connected apps but no available model can use tools'
             elif not apps_configured:
                 reason += '; mentions connected apps but Composio is not configured'
         elif needs_deep_research(prompt) and search_key:

@@ -30,10 +30,15 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     - NSCameraUsageDescription: Application requests access to the device's camera.
-    - NSMicrophoneUsageDescription: Application requests access to the device's microphone.
+    - NSMicrophoneUsageDescription: Atlas uses the microphone for voice typing and voice mode.
+    - NSSpeechRecognitionUsageDescription: Atlas turns what you say into text with macOS speech recognition, on your Mac when possible.
     - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
     - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
   notarize: false
+  # Added to the top-level extraResources (the server), not instead of them.
+  extraResources:
+    - from: .native-build/atlas-dictate
+      to: bin/atlas-dictate
 dmg:
   artifactName: ${productName}-${version}-macos-arm64.${ext}
 linux:

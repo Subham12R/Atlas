@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, Plug } from 'lucide-react'
-import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
-import { type ConnectionsStatus, type Toolkit } from '@/lib/api'
-import { connectToolkit, toolkitMeta } from '@/lib/connections'
+import type { ConnectionsStatus, Toolkit } from '@/lib/api'
+import { PermissionModePicker } from '@/components/settings/PermissionMode'
+import { toolkitMeta } from '@/lib/connections'
 import { BrandLogo, RuneIcon } from '@/components/ui/rune-icon'
 
 const DISMISS_KEY = 'atlas.connectStrip.dismissed'
@@ -28,30 +28,14 @@ export function ToolkitTile({ toolkit, size = 28 }: { toolkit: Toolkit; size?: n
   )
 }
 
-/** "Connect your tools to Atlas": a strip of app tiles under the composer. */
+/** Under the composer: how many apps are connected (opens Settings) and the permission mode for changes. */
 export default function ConnectTools({ status, onOpenSettings }: {
   status: ConnectionsStatus | null
   onOpenSettings: () => void
 }): React.JSX.Element | null {
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISS_KEY) === '1')
-  const [pending, setPending] = useState<string | null>(null)
   if (dismissed || !status || !Array.isArray(status.toolkits)) return null
-  const toolkits = status.toolkits.slice(0, 8)
-  const connected = toolkits.filter((t) => t.connected).length
-
-  const pick = async (toolkit: Toolkit): Promise<void> => {
-    if (!status.configured || toolkit.connected) {
-      onOpenSettings()
-      return
-    }
-    if (pending) return
-    setPending(toolkit.slug)
-    const ok = await connectToolkit(toolkit)
-    setPending(null)
-    if (ok) {
-      window.dispatchEvent(new Event('connections:updated'))
-    }
-  }
+  const connected = status.toolkits.filter((t) => t.connected).length
 
   return (
     <AnimatePresence>
@@ -66,25 +50,7 @@ export default function ConnectTools({ status, onOpenSettings }: {
           <Plug size={14} className="shrink-0" />
           <span className="truncate">{connected ? `${connected} app${connected === 1 ? '' : 's'} connected` : 'Connect your tools'}</span>
         </button>
-        <div className="flex min-w-0 max-w-[55%] items-center overflow-x-auto px-1 py-1 -space-x-1">
-          {toolkits.map((toolkit, index) => (
-            <motion.button
-              key={toolkit.slug}
-              type="button"
-              title={toolkit.connected ? `${toolkit.name} connected` : `Connect ${toolkit.name}`}
-              aria-label={toolkit.connected ? `${toolkit.name} connected` : `Connect ${toolkit.name}`}
-              onClick={() => void pick(toolkit)}
-              initial={{ opacity: 0, scale: 0.6 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ ...spring.snappy, delay: 0.03 * index }}
-              whileHover={{ y: -2, scale: 1.06 }}
-              whileTap={{ scale: 0.92 }}
-              className={cn('cursor-pointer rounded-[9px]', pending === toolkit.slug && 'animate-pulse')}
-            >
-              <ToolkitTile toolkit={toolkit} size={22} />
-            </motion.button>
-          ))}
-        </div>
+        {connected > 0 && <PermissionModePicker compact />}
         <button
           type="button"
           aria-label="Hide connect tools"

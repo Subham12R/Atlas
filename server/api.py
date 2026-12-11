@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import connections
 import asyncio
+import sys
+import tarfile
+import zipfile
 import hashlib
 import os
 import re
@@ -59,7 +62,7 @@ from factory import (ANON_OK, BRAIN_ENABLED, BRAIN_TOPK, IMAGE_GEN_MODELS,
                      start_embedder)
 from policy import ExecutionMode, ExecutionPolicy, ModelCandidate
 from routing import is_loopback_endpoint
-from auto_route import route_turn as auto_route_turn
+from auto_route import needs_deep_research, needs_web, route_turn as auto_route_turn
 from reasoning import ReasoningLevel
 from brain.backfill import backfill_forever
 from brain.documents import Documents
@@ -152,6 +155,8 @@ class TurnRouteRequest(BaseModel):
     # The previous assistant turn searched the web, so a short follow-up should too.
     follows_search: bool = False
     has_attachments: bool = False
+    # Connected-app access the user chose under the composer; 'off' keeps app turns away from tools.
+    apps: Literal['off', 'read', 'write'] = 'write'
 
 
 _CLOUD_ORDER = ('openai', 'anthropic', 'gemini', 'openrouter', 'custom')  # Stable; no quality/price claims.
@@ -194,6 +199,38 @@ def _cloud_default(provider: str) -> str:
             'gemini': GEMINI_DEFAULT_MODEL}[provider]
 
 
+_local_probe: dict[str, tuple[bool, float]] = {}
+
+
+async def _local_reachable(base_url: str) -> bool:
+    """Whether the local model server answers at all; cached briefly so routing stays fast."""
+    cached = _local_probe.get(base_url)
+    if cached and time.monotonic() - cached[1] < 4.0:
+        return cached[0]
+    api_key = credentials_store.get_value("LOCAL_LLM_API_KEY")
+    try:
+        async with httpx.AsyncClient(timeout=1.2) as client:
+            response = await client.get(_openai_models_url(base_url),
+                                        headers={"Authorization": f"Bearer {api_key}"} if api_key else None)
+            ok = response.status_code < 500
+    except httpx.HTTPError:
+        ok = False
+    _local_probe[base_url] = (ok, time.monotonic())
+    return ok
+
+
+def _local_app(base_url: str) -> str:
+    return ("LM Studio" if ":1234" in base_url else "Ollama" if ":11434" in base_url
+            else "MLX" if f":{os.getenv('ATLAS_MLX_PORT', '8090')}" in base_url else "your local model server")
+
+
+def _wants_cloud(body: 'TurnRouteRequest') -> bool:
+    """With cloud allowed, Auto keeps quick chat local (fast, private) and sends real work
+    (tools, research, files, long prompts) to the stronger cloud model."""
+    return (body.agent_mode != 'chat' or body.has_attachments or body.follows_search
+            or len(body.prompt) > 160 or needs_web(body.prompt) or needs_deep_research(body.prompt))
+
+
 @app.post('/routing/turn')
 async def route_turn(body: TurnRouteRequest):
     # Cloud needs a named, configured preference or explicit Auto opt-in; never a silent fallback.
@@ -201,11 +238,18 @@ async def route_turn(body: TurnRouteRequest):
                   if body.preference else None)
     cloud_preference = bool(preference and preference[0] != 'local')
     candidates = []
+    local_offline = None
     if not cloud_preference:
         base_url = _local_base_url()
         local_model = credentials_store.get_value('LOCAL_LLM_MODEL')
-        models = ([local_model] if local_model else await _discover_local_models(base_url)) \
-            if is_loopback_endpoint(base_url) else []
+        loopback = is_loopback_endpoint(base_url)
+        if loopback and not await _local_reachable(base_url):
+            # Routing to a server that is not running only ends in "Connection error."
+            local_offline = {'url': base_url, 'model': local_model, 'app': _local_app(base_url)}
+            models = []
+        else:
+            models = ([local_model] if local_model else await _discover_local_models(base_url)) \
+                if loopback else []
         candidates = [_candidate('local', model, True) for model in models if model and not re.search(
             r'(embedding|embed-|unlimited-ocr|\bocr\b)', model, re.I)]
     cloud = ([preference[0]] if cloud_preference else
@@ -219,13 +263,27 @@ async def route_turn(body: TurnRouteRequest):
         for provider in cloud
         if _cloud_configured(provider)
     ]
-    return auto_route_turn(body.prompt, body.mode, body.agent_mode, candidates,
-                           ExecutionPolicy(allow_cloud=cloud_preference or body.allow_cloud),
-                           preference, body.reasoning,
-                           websearch.available(credentials_store.get_value(TAVILY_KEY)),
-                           body.follows_search,
-                           apps_configured=bool(connections.api_key()),
-                           has_attachments=body.has_attachments)
+    cloud_first = bool(body.allow_cloud and not preference and _wants_cloud(body))
+    if cloud_first:
+        candidates.sort(key=lambda c: c.is_local)  # stable: cloud keeps its order, then local
+    decision = auto_route_turn(body.prompt, body.mode, body.agent_mode, candidates,
+                               ExecutionPolicy(allow_cloud=cloud_preference or body.allow_cloud),
+                               preference, body.reasoning,
+                               websearch.available(credentials_store.get_value(TAVILY_KEY)),
+                               body.follows_search,
+                               apps_configured=bool(connections.api_key()) and body.apps != 'off',
+                               has_attachments=body.has_attachments)
+    if cloud_first and decision.get('provider') not in (None, 'local'):
+        decision['reason'] += '; cloud allowed for this task'
+    if local_offline:
+        decision['local_offline'] = local_offline
+        if decision.get('provider') in (None, 'local'):
+            decision['state'] = 'local_offline'
+            decision['reason'] = (f"{local_offline['app']} isn't running"
+                                  + (f" ({local_offline['model']})" if local_offline['model'] else ''))
+        else:
+            decision['reason'] += f"; {local_offline['app']} isn't running"
+    return decision
 
 
 class SessionCreate(BaseModel):
@@ -279,6 +337,24 @@ class ChatOnce(BaseModel):
     mode: ExecutionMode = ExecutionMode.AUTO
 
 
+class CompactTurn(BaseModel):
+    role: Literal['user', 'assistant']
+    content: str = Field(max_length=8_000)
+
+
+class CompactRequest(BaseModel):
+    """Older turns of a chat to fold into a brief (context compaction)."""
+    provider: str
+    model: str | None = None
+    turns: list[CompactTurn] = Field(min_length=1, max_length=400)
+    previous_summary: str = Field(default='', max_length=12_000)
+
+
+# Most text the summarizing model is given at once; older turns beyond it are left to the
+# previous brief (each compaction folds the earlier brief in).
+COMPACT_INPUT_CHARS = 60_000
+
+
 class MemorySearch(BaseModel):
     q: str
     k: int = BRAIN_TOPK
@@ -319,6 +395,7 @@ class VoiceSettingsUpdate(BaseModel):
 class TranscribeRequest(BaseModel):
     data: str
     mime: str
+    engine: Literal["whisper", "groq"] | None = None
 
 
 class ProviderSettingsUpdate(BaseModel):
@@ -417,6 +494,37 @@ def _images(payloads: list[ImagePayload] | None) -> list[ImageInput] | None:
     return [ImageInput(data=p.data, mime=p.mime) for p in payloads]
 
 
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]", "0.0.0.0")
+
+
+def _unreachable_local_server(e: Exception) -> str | None:
+    """A plain-language fix when a local model server (LM Studio, Ollama...) is not running.
+    SDKs only say "Connection error.", which leaves the user guessing."""
+    name = type(e).__name__
+    if not (isinstance(e, ConnectionError) or "Connection" in name or
+            str(e).strip().rstrip(".").lower() == "connection error"):
+        return None
+    request = getattr(e, "request", None)
+    url = str(getattr(request, "url", "") or "")
+    if url and not any(host in url for host in _LOCAL_HOSTS):
+        host = re.sub(r"https?://([^/:]+).*", r"\1", url)
+        return f"Couldn't connect to {host}. Check your internet connection and try again."
+    base = _local_base_url()
+    if not url and not any(host in base for host in _LOCAL_HOSTS):
+        return None
+    origin = re.sub(r"(https?://[^/]+).*", r"\1", url or base)
+    app = "LM Studio" if ":1234" in origin else "Ollama" if ":11434" in origin else "your local model server"
+    return (f"Couldn't reach {app} at {origin}. Start it and load a model, "
+            "or choose another model.")
+
+
+def _is_provider_error(e: Exception) -> bool:
+    """Errors from a model provider's SDK or HTTP client: their message is meant for people."""
+    root = type(e).__module__.split(".")[0]
+    return (root in {"anthropic", "openai", "google", "groq", "httpx", "httpcore", "aiohttp"}
+            or isinstance(getattr(e, "status_code", None), int) or isinstance(e, ConnectionError))
+
+
 def _err_detail(e: Exception) -> str:
     """Some SDK exceptions (e.g. google-genai's ClientError) override __str__
     with the full raw response dict; their `.message` attribute is the clean,
@@ -424,6 +532,9 @@ def _err_detail(e: Exception) -> str:
     (OpenAI's, Anthropic's, plain network errors) that don't have one."""
     code = getattr(e, "status_code", None) or getattr(e, "code", None)
     text = getattr(e, "message", None) or str(e)
+    unreachable = _unreachable_local_server(e)
+    if unreachable:
+        return unreachable
     if code in (429, 500, 502, 503, 504) or re.search(r"UNAVAILABLE|overloaded|high demand", text, re.I):
         return ("The model provider is busy or rate-limited right now. Try again in a moment "
                 "or switch model.")
@@ -617,6 +728,66 @@ async def models_deploy(body: DeployRequest, request: Request):
     return StreamingResponse(events(), media_type="text/event-stream")
 
 
+class DiscoveryDirs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dirs: list[str] = Field(default_factory=list, max_length=model_hub.MAX_CUSTOM_DIRS)
+
+
+class ImportFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=2, max_length=1000)
+
+
+@app.get("/models/discovery")
+async def models_discovery():
+    """Folders scanned for models (defaults and the user's own), and the GGUF files in them."""
+    installed = set(await model_deploy.ollama_installed())
+    found = await asyncio.to_thread(model_hub.scan_gguf)
+    return {"default": model_hub.default_dirs(), "custom": model_hub.custom_dirs(),
+            "found": [{**m, "imported": m["ollama_name"] in installed} for m in found]}
+
+
+@app.put("/models/discovery")
+async def models_discovery_save(body: DiscoveryDirs):
+    try:
+        return {"custom": model_hub.set_custom_dirs(body.dirs)}
+    except model_hub.HubError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/models/discovery/import")
+async def models_discovery_import(body: ImportFile, request: Request):
+    """Add a GGUF found in a discovery folder to Ollama and select it; streams progress."""
+    known = {m["path"] for m in await asyncio.to_thread(model_hub.scan_gguf)}
+    if body.path not in known:
+        raise HTTPException(400, "That file is not in one of your model folders.")
+    return await models_deploy(DeployRequest.model_construct(runtime="ollama", ref=f"file:{body.path}",
+                                                             activate=True), request)
+
+
+@app.post("/models/local/start")
+async def models_local_start(request: Request):
+    """Start the configured local server and load its model; streams progress events."""
+    base_url, model = _local_base_url(), credentials_store.get_value("LOCAL_LLM_MODEL")
+    if not is_loopback_endpoint(base_url):
+        raise HTTPException(400, "The local model server isn't on this Mac.")
+
+    async def events():
+        try:
+            async for event in model_deploy.start_local(base_url, model):
+                if await request.is_disconnected():
+                    return
+                yield f"data: {json.dumps(event)}\n\n"
+            _local_probe.pop(base_url, None)
+        except model_deploy.DeployError as e:
+            yield f"data: {json.dumps({'phase': 'error', 'message': str(e)})}\n\n"
+        except (httpx.HTTPError, OSError, asyncio.TimeoutError) as e:
+            logging.getLogger(__name__).warning("local start failed: %s", e)
+            yield f"data: {json.dumps({'phase': 'error', 'message': 'Could not start the local model.'})}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
 class ComposeRequest(BaseModel):
     format: Literal["pdf", "md"] = "pdf"
     model_config = ConfigDict(extra="forbid")
@@ -624,7 +795,8 @@ class ComposeRequest(BaseModel):
     model: str | None = Field(default=None, max_length=200)
     instruction: str = Field(min_length=1, max_length=8000)
     html: str | None = Field(default=None, max_length=200_000)
-    context: str = Field(default="", max_length=20_000)
+    # Attached files plus recent chat; trimmed below to what the chosen model can read.
+    context: str = Field(default="", max_length=160_000)
     selection: str | None = Field(default=None, max_length=6000)
 
 
@@ -674,6 +846,12 @@ async def docs_compose(body: ComposeRequest, request: Request):
         raise HTTPException(400, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if body.provider == "local":
+        from budget import char_budget, local_max_tokens, local_num_ctx
+        room = max(2000, char_budget(local_num_ctx(), local_max_tokens())
+                   - len(body.instruction) - len(body.html or "") - 1500)
+        if len(body.context) > room:
+            body.context = body.context[:room] + "\n[...context trimmed to fit the local model]"
     if body.format == "md":
         writer.system_prompt = ("Write the requested file in Markdown, beginning with a descriptive H1. "
                                 "Return only the finished file, without a surrounding code fence. "
@@ -989,9 +1167,43 @@ async def disconnect_toolkit(toolkit: str = Path(pattern=_TOOLKIT)):
         raise _connections_error(e)
 
 
+class VoiceEngineUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    engine: Literal["apple", "whisper", "groq"]
+
+
 @app.get("/settings/voice")
 async def get_voice_settings():
-    return {"configured": bool(credentials_store.get_value(GROQ_KEY))}
+    groq = bool(credentials_store.get_value(GROQ_KEY))
+    return {"configured": groq, "engine": voice.engine(groq), "default_engine": voice.default_engine(groq),
+            "platform": sys.platform, "whisper": voice.whisper_status()}
+
+
+@app.put("/settings/voice/engine")
+async def set_voice_engine(body: VoiceEngineUpdate):
+    try:
+        voice.set_engine(body.engine)
+    except voice.VoiceError as e:
+        raise HTTPException(400, str(e))
+    return {"engine": body.engine}
+
+
+@app.post("/voice/whisper/install")
+async def install_whisper(request: Request):
+    """Download Whisper to run on this computer; progress streams as server-sent events."""
+    async def events():
+        try:
+            async for event in voice.install_whisper():
+                if await request.is_disconnected():
+                    return
+                yield f"data: {json.dumps(event)}\n\n"
+        except (voice.VoiceError, model_deploy.DeployError) as e:
+            yield f"data: {json.dumps({'phase': 'error', 'message': str(e)})}\n\n"
+        except (httpx.HTTPError, OSError, zipfile.BadZipFile, tarfile.TarError) as e:
+            logging.getLogger(__name__).warning("whisper install failed: %s", e)
+            yield f"data: {json.dumps({'phase': 'error', 'message': 'Download failed. Check your connection and try again.'})}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 @app.put("/settings/voice")
@@ -1008,8 +1220,13 @@ async def clear_voice_settings():
 
 @app.post("/audio/transcribe")
 async def transcribe_audio(body: TranscribeRequest):
-    """Voice typing -- transcribes recorded mic audio via Groq's Whisper API."""
+    """Voice typing: local Whisper, or Groq's Whisper API. (macOS speech runs in the app.)"""
     api_key = credentials_store.get_value(GROQ_KEY)
+    if body.engine == "whisper" or (body.engine is None and voice.engine(bool(api_key)) == "whisper"):
+        try:
+            return {"text": await voice.transcribe_local(body.data)}
+        except voice.VoiceError as e:
+            raise HTTPException(400, str(e))
     if not api_key:
         raise HTTPException(400, "no Groq API key configured")
     try:
@@ -1140,6 +1357,40 @@ async def test_provider_connection(provider: str):
     return {"ok": True, "reply": reply.text}
 
 
+@app.post("/chats/compact")
+async def compact_chat(body: CompactRequest):
+    """Summarize a chat's older turns into a brief that later turns carry instead of them."""
+    from prompts import COMPACT_SYSTEM, compact_prompt
+    if body.provider not in PROVIDERS:
+        raise HTTPException(404, f"unknown provider {body.provider!r}")
+    # Keep the newest turns that fit; anything older is covered by the previous brief.
+    kept, used = [], len(body.previous_summary)
+    for turn in reversed(body.turns):
+        if used + len(turn.content) > COMPACT_INPUT_CHARS:
+            break
+        kept.append((turn.role, turn.content))
+        used += len(turn.content)
+    kept.reverse()
+    if not kept:
+        raise HTTPException(400, "nothing to compact")
+    try:
+        adapter = build_adapter(body.provider, model=body.model or None)
+    except AuthMissing as e:
+        raise HTTPException(400, str(e))
+    adapter.system_prompt = COMPACT_SYSTEM
+    try:
+        await adapter.init()
+        reply = await adapter.send(compact_prompt(kept, body.previous_summary))
+    except Exception as e:
+        raise HTTPException(502, f"could not compact the chat: {_err_detail(e)}")
+    finally:
+        await adapter.close()
+    summary = (reply.text or '').strip()
+    if not summary:
+        raise HTTPException(502, "the model returned an empty summary")
+    return {"summary": summary[:12_000], "turns": len(kept)}
+
+
 @app.post("/chat")
 async def chat_once(body: ChatOnce):
     """One-shot, stateless: no conversation context is retained."""
@@ -1221,6 +1472,21 @@ async def send_message_stream(sid: str, body: Message):
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    call_id: str = Field(min_length=1, max_length=200)
+    approved: bool
+
+
+@app.post("/agent/runs/{run_id}/approvals")
+async def agent_approval(run_id: str, body: ApprovalDecision):
+    """The user's answer to an approval.required event: runs or declines that one app change."""
+    from agents.runner import resolve_approval
+    if not resolve_approval(run_id, body.call_id, body.approved):
+        raise HTTPException(404, "Nothing is waiting for this approval (it may have timed out).")
+    return {"ok": True}
+
+
 @app.post("/sessions/{sid}/agent/stream")
 async def agent_stream(sid: str, body: AgentTurnRequest, request: Request):
     """Stream progress without exposing tool policy or credentials to the renderer."""
@@ -1264,10 +1530,15 @@ async def agent_stream(sid: str, body: AgentTurnRequest, request: Request):
                         code, reason = 'invalid_call', 'The tool call was denied or unavailable.'
                     elif isinstance(e, ValueError) and 'budget' in str(e):
                         code, reason = 'budget', 'The agent reached its tool limit.'
+                    elif _is_provider_error(e):
+                        code, reason = 'provider_unavailable', _err_detail(e)[:500]
                     else:
-                        code, reason = 'internal', 'The agent could not complete this run. Try again or change models.'
+                        code, reason = 'internal', ('The agent could not complete this run '
+                                                    f'({type(e).__name__}). Try again or change models.')
+                    # Keep the cause: the reason shown in chat is deliberately short.
                     logging.getLogger(__name__).warning('agent run failed: code=%s run_id=%s phase=%s',
-                                                        code, run_id or 'unknown', phase or 'start')
+                                                        code, run_id or 'unknown', phase or 'start',
+                                                        exc_info=e)
                     emit({'type': 'run.failed', 'run_id': run_id, 'code': code,
                           'phase': phase, 'reason': reason})
                 finally:

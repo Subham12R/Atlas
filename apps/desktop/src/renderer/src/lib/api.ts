@@ -36,8 +36,10 @@ export interface ToolPermission {
 }
 
 export interface RouteDecision {
-  state: 'ready' | 'degraded' | 'no_eligible_model'
+  state: 'ready' | 'degraded' | 'no_eligible_model' | 'local_offline'
   mode: 'research' | 'coding' | 'documentation'
+  /** The configured local server didn't answer; the app offers to start it. */
+  local_offline?: LocalServer
   provider: string | null
   model: string | null
   reason: string
@@ -47,6 +49,34 @@ export interface RouteDecision {
   tool_permission?: ToolPermission | null
   /** Level to send: exact for a picked model, policy-capped for Auto. */
   reasoning?: ReasoningLevel | null
+}
+
+export interface LocalServer {
+  url: string
+  model: string | null
+  app: string
+}
+
+/** The local model server isn't running: the chat offers to start it instead of failing. */
+export class LocalOfflineError extends Error {
+  server: LocalServer
+  constructor(server: LocalServer) {
+    super(`${server.app} isn't running`)
+    this.server = server
+  }
+}
+
+/** Parses the server's "Couldn't reach LM Studio at http://localhost:1234…" message. */
+export function localOfflineFrom(message: string): LocalServer | null {
+  const match = /^Couldn't reach (LM Studio|Ollama|MLX|your local model server) at (\S+?)\.?\s/.exec(message)
+  return match ? { app: match[1], url: match[2], model: null } : null
+}
+
+export interface LocalStartEvent { phase: string; message: string }
+
+/** Starts LM Studio or Ollama and loads the configured model; streams progress. */
+export function startLocalModel(onEvent: (event: LocalStartEvent) => void, signal?: AbortSignal): Promise<void> {
+  return postEvents('/models/local/start', {}, onEvent, signal)
 }
 
 export interface RouteOptions {
@@ -70,7 +100,8 @@ export function routeTurn(
       prompt, mode, preference,
       allow_cloud: options.allowCloud, reasoning: options.reasoning, agent_mode: options.agentMode,
       follows_search: options.followsSearch,
-      has_attachments: options.hasAttachments
+      has_attachments: options.hasAttachments,
+      apps: 'write'
     }),
     signal
   })
@@ -422,6 +453,44 @@ export interface AgentTurnRequest {
   recent?: { role: 'user' | 'assistant'; content: string }[]
   attachments?: { id: string; name: string; mime: string; content: string }[]
   reasoning?: ReasoningLevel
+  /** Connected apps for this turn ('write' lets the agent propose changes). */
+  apps?: 'off' | 'read' | 'write'
+  /** Ask before each app change (send, create, delete); false runs them without asking. */
+  confirm_changes?: boolean
+}
+
+/** Connected apps are always readable. This decides whether changes (send, create, delete)
+ * ask first ('ask', the default) or run without asking ('auto'). */
+export type PermissionMode = 'ask' | 'auto'
+const PERMISSION_MODE_KEY = 'atlas.permissionMode'
+export const PERMISSION_MODE_EVENT = 'permission-mode:updated'
+
+export function getPermissionMode(): PermissionMode {
+  return localStorage.getItem(PERMISSION_MODE_KEY) === 'auto' ? 'auto' : 'ask'
+}
+
+export function setPermissionMode(value: PermissionMode): void {
+  localStorage.setItem(PERMISSION_MODE_KEY, value)
+  window.dispatchEvent(new Event(PERMISSION_MODE_EVENT))
+}
+
+/** Fold a chat's older turns (and any earlier brief) into one brief: context compaction. */
+export function compactChat(provider: string, model: string | null, turns: { role: 'user' | 'assistant'; content: string }[],
+  previousSummary = ''): Promise<{ summary: string; turns: number }> {
+  return request('/chats/compact', {
+    method: 'POST',
+    body: JSON.stringify({ provider, model, previous_summary: previousSummary.slice(0, 12000),
+      turns: turns.slice(-400).map((t) => ({ role: t.role, content: t.content.slice(0, 8000) })) })
+  })
+}
+
+/** Answer an app change the agent is waiting on (approval.required). */
+export function answerApproval(runId: string, callId: string, approved: boolean): Promise<{ ok: boolean }> {
+  return request(`/agent/runs/${encodeURIComponent(runId)}/approvals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ call_id: callId, approved })
+  })
 }
 
 export async function sendAgentStream(
@@ -625,9 +694,30 @@ export function deleteSearchSettings(): Promise<{ ok: boolean }> {
   return request('/settings/search', { method: 'DELETE' })
 }
 
-// ---- voice typing (Groq Whisper) ------------------------------------------
-export function getVoiceSettings(): Promise<{ configured: boolean }> {
+// ---- voice typing: macOS speech, local Whisper, or Groq Whisper ------------
+export type VoiceEngine = 'apple' | 'whisper' | 'groq'
+export interface VoiceSettings {
+  /** A Groq key is saved. */
+  configured: boolean
+  engine: VoiceEngine
+  default_engine: VoiceEngine
+  platform: string
+  whisper: { installed: boolean; runtime: 'mlx' | 'whisper.cpp'; model: string; size_mb: number }
+}
+export const VOICE_SETTINGS_EVENT = 'voice-settings:updated'
+
+export function getVoiceSettings(): Promise<VoiceSettings> {
   return request('/settings/voice')
+}
+
+export async function setVoiceEngine(engine: VoiceEngine): Promise<void> {
+  await request('/settings/voice/engine', { method: 'PUT', body: JSON.stringify({ engine }) })
+  window.dispatchEvent(new Event(VOICE_SETTINGS_EVENT))
+}
+
+/** Download Whisper to run on this computer, reporting progress. */
+export function installWhisper(onProgress: (event: DeployProgress) => void, signal?: AbortSignal): Promise<void> {
+  return postEvents('/voice/whisper/install', {}, onProgress, signal)
 }
 
 export function setVoiceSettings(apiKey: string): Promise<{ ok: boolean }> {
@@ -641,10 +731,10 @@ export function deleteVoiceSettings(): Promise<{ ok: boolean }> {
   return request('/settings/voice', { method: 'DELETE' })
 }
 
-export function transcribeAudio(data: string, mime: string): Promise<{ text: string }> {
+export function transcribeAudio(data: string, mime: string, engine?: 'whisper' | 'groq'): Promise<{ text: string }> {
   return request('/audio/transcribe', {
     method: 'POST',
-    body: JSON.stringify({ data, mime })
+    body: JSON.stringify({ data, mime, ...(engine ? { engine } : {}) })
   })
 }
 
@@ -801,6 +891,14 @@ export function stopMlxServer(): Promise<{ ok: boolean }> {
 }
 
 /** POST a JSON body and read back `data: {...}` server-sent events. */
+/** FastAPI validation errors arrive as a list; say which field was rejected instead of "Unprocessable Content". */
+function validationDetail(detail: unknown): string | undefined {
+  if (!Array.isArray(detail) || !detail.length) return undefined
+  const first = detail[0] as { loc?: unknown[]; msg?: string }
+  const field = first.loc?.filter((part) => part !== 'body').join('.')
+  return first.msg ? `The request was rejected${field ? ` (${field})` : ''}: ${first.msg}` : undefined
+}
+
 async function postEvents<T>(path: string, body: unknown, onEvent: (event: T) => void, signal?: AbortSignal): Promise<void> {
   const { url, token } = await getApiConnection()
   const res = await fetch(`${url}${path}`, {
@@ -813,7 +911,7 @@ async function postEvents<T>(path: string, body: unknown, onEvent: (event: T) =>
     let detail = res.statusText
     try {
       const parsed = await res.json()
-      detail = typeof parsed.detail === 'string' ? parsed.detail : detail
+      detail = typeof parsed.detail === 'string' ? parsed.detail : validationDetail(parsed.detail) ?? detail
     } catch {
       // Non-JSON error response.
     }
@@ -842,6 +940,32 @@ async function postEvents<T>(path: string, body: unknown, onEvent: (event: T) =>
   } finally {
     reader.releaseLock()
   }
+}
+
+export interface DiscoveryFolder { path: string; label: string; exists: boolean }
+export interface DiscoveredModel {
+  path: string
+  name: string
+  folder: string
+  size_gb: number
+  quant: string | null
+  ollama_name: string
+  imported: boolean
+}
+
+/** Folders Atlas scans for models: built-in defaults, the user's own, and what is in them. */
+export function getModelDiscovery(): Promise<{ default: DiscoveryFolder[]; custom: string[]; found: DiscoveredModel[] }> {
+  return request('/models/discovery')
+}
+
+export function saveModelFolders(dirs: string[]): Promise<{ custom: string[] }> {
+  return request('/models/discovery', { method: 'PUT', body: JSON.stringify({ dirs }) })
+}
+
+/** Add a GGUF from a model folder to Ollama and select it, reporting progress. */
+export function importDiscoveredModel(path: string, onProgress: (event: DeployProgress) => void,
+  signal?: AbortSignal): Promise<void> {
+  return postEvents('/models/discovery/import', { path }, onProgress, signal)
 }
 
 /** Download (if needed), start and select a local model, reporting progress. */

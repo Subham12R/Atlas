@@ -236,6 +236,28 @@ def parse_ref(text: str) -> str:
     return text
 
 
+# Tags Ollama's hf.co pull accepts; anything else ("Q4", "Q4_K_XL") is imported file by file.
+_OLLAMA_QUANT = re.compile(r"^(?:Q[2-8]_(?:0|1|K(?:_[SML])?)|IQ[1-4]_(?:XXS|XS|S|M|NL)|BF16|F16|F32)$", re.I)
+
+
+def pull_ref(repo: str, quant: str) -> str:
+    return f"hf.co/{repo}:{quant}" if _OLLAMA_QUANT.match(quant) else f"gguf:{repo}:{quant}"
+
+
+async def gguf_files(repo: str, quant: str) -> list[str]:
+    """The repo's GGUF file(s) for one quant (several when split into shards)."""
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        response = await client.get(f"{HF}/api/models/{repo}")
+    if response.status_code >= 400:
+        raise HubError(f"{repo} was not found on Hugging Face.")
+    names = sorted(s["rfilename"] for s in response.json().get("siblings", [])
+                   if s["rfilename"].lower().endswith(".gguf") and "mmproj" not in s["rfilename"].lower()
+                   and (m := _QUANT.search(Path(s["rfilename"]).name)) and m.group(1).upper() == quant.upper())
+    if not names:
+        raise HubError(f"{repo} has no {quant} GGUF file.")
+    return names
+
+
 async def resolve(text: str) -> dict:
     """What a pasted repo holds and how Atlas would run it."""
     ref = parse_ref(text)
@@ -264,7 +286,7 @@ async def resolve(text: str) -> dict:
                 key = match.group(1).upper()
                 quants[key] = quants.get(key, 0) + size  # split shards add up
         options = sorted(({"quant": q, "size_gb": round(s / GB, 2), "fit": fit(s / GB, specs),
-                           "pull": f"hf.co/{ref}:{q}"} for q, s in quants.items()),
+                           "pull": pull_ref(ref, q)} for q, s in quants.items()),
                          key=lambda o: o["size_gb"])
         if not options:
             raise HubError(f"{ref} has GGUF files, but none with a recognizable quantization.")
@@ -337,6 +359,89 @@ async def remove(runtime: str, ref: str) -> None:
         response = await client.request("DELETE", f"{OLLAMA_ROOT}/api/delete", json={"model": ref})
         if response.status_code >= 400:
             raise HubError(f"Ollama could not delete {ref}.")
+
+
+# ------------------------------------------------------------------ discovery folders
+MAX_CUSTOM_DIRS = 10
+_SCAN_DEPTH = 5
+_SCAN_LIMIT = 300
+
+
+def default_dirs() -> list[dict]:
+    """Where Atlas looks for models without being told."""
+    home = Path.home()
+    return [{"path": str(p), "label": label, "exists": p.is_dir()} for p, label in (
+        (model_deploy.data_dir(), "Atlas downloads"),
+        (home / ".lmstudio" / "models", "LM Studio"),
+        (home / ".cache" / "huggingface" / "hub", "Hugging Face cache"),
+        (home / ".ollama" / "models", "Ollama (managed by Ollama)"),
+    )]
+
+
+def _discovery_path() -> Path:
+    return model_deploy.data_dir() / "discovery.json"
+
+
+def custom_dirs() -> list[str]:
+    try:
+        data = json.loads(_discovery_path().read_text())
+        return [str(d) for d in data.get("dirs", []) if isinstance(d, str)][:MAX_CUSTOM_DIRS]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def set_custom_dirs(dirs: list[str]) -> list[str]:
+    clean: list[str] = []
+    for raw in dirs[:MAX_CUSTOM_DIRS]:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise HubError(f"{raw} is not a full folder path.")
+        if not path.is_dir():
+            raise HubError(f"{raw} is not a folder on this computer.")
+        if str(path.resolve()) not in clean:
+            clean.append(str(path.resolve()))
+    target = _discovery_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"dirs": clean}, indent=2))
+    return clean
+
+
+def scan_gguf() -> list[dict]:
+    """GGUF models in the default and custom folders (Ollama's own store is listed by its API).
+    A split model appears once, by its first shard."""
+    roots = [Path(d["path"]) for d in default_dirs()[:3] if d["exists"]] + [Path(d) for d in custom_dirs()]
+    found: dict[str, dict] = {}
+    for root in roots:
+        stack = [(root, 0)]
+        while stack and len(found) < _SCAN_LIMIT:
+            folder, depth = stack.pop()
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_dir(follow_symlinks=False) and depth < _SCAN_DEPTH:
+                    stack.append((Path(entry.path), depth + 1))
+                    continue
+                name = entry.name.lower()
+                if not name.endswith(".gguf") or "mmproj" in name or ".part" in name:
+                    continue
+                shard = re.search(r"-(\d{5})-of-\d{5}\.gguf$", name)
+                if shard and shard.group(1) != "00001":
+                    continue
+                try:
+                    real = str(Path(entry.path).resolve())
+                    size = Path(real).stat().st_size
+                except OSError:
+                    continue
+                quant = _QUANT.search(entry.name)
+                found.setdefault(real, {"path": real, "name": entry.name, "folder": str(root),
+                                        "size_gb": round(size / GB, 2),
+                                        "quant": quant.group(1).upper() if quant else None,
+                                        "ollama_name": model_deploy.gguf_ref_name(f"file:{real}")})
+    return sorted(found.values(), key=lambda m: m["name"].lower())
 
 
 async def installed() -> list[dict]:

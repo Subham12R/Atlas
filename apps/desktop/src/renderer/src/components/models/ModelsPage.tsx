@@ -15,6 +15,7 @@ import {
 } from '@/lib/api'
 import { etaOf, fmtBytes, keyOf, useDownloads, type DownloadJob } from '@/lib/downloads'
 import ModelCustomizer from './ModelCustomizer'
+import ModelFolders from './ModelFolders'
 import { SettingsSection } from '../settings/SettingsLayout'
 
 const FIT: Record<ModelFit, { label: string; className: string; hint: string }> = {
@@ -577,6 +578,8 @@ export default function ModelsPage(): React.JSX.Element {
           )}
         </div>
       </SettingsSection>
+
+      <ModelFolders onImported={refresh} />
 
       {/* Discover */}
       <SettingsSection title="Discover models" description="Browse curated picks, trending releases, or paste any Hugging Face repo."

@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .apps import AppReadInput, AppToolsInput, app_read, app_tools
+from .apps import AppReadInput, AppToolsInput, AppWriteInput, app_read, app_tools, app_write
 from .contracts import ToolContext, ToolResult, ToolRunBudget
 from .web import FetchInput, SearchInput, fetch_page, search_web
 from .local_search import (AttachmentReadInput, AttachmentSearchInput, MemoryInput,
@@ -120,4 +120,8 @@ def default_registry() -> ToolRegistry:
         ToolSpec(name='app_read', input_model=AppReadInput, handler=app_read,
                  description="Read from a connected app with a tool from app_tools; read-only",
                  timeout_seconds=50, max_output_bytes=128 * 1024),
+        ToolSpec(name='app_write', input_model=AppWriteInput, handler=app_write, effect='write',
+                 description="Change something in a connected app (send, create, update, delete) with "
+                             "a tool from app_tools marked writes: true. The user approves each call first.",
+                 timeout_seconds=60, max_output_bytes=128 * 1024),
     ])

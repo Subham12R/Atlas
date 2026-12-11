@@ -136,8 +136,25 @@ def needs_citation_review(answer: str, required_ids: set[str], known_ids: set[st
                 or any(sid in known_ids for sid in _BARE_CITATION.findall(answer)))
 
 
+# [S1-S3] / [S1–S3] ranges, [^S1] footnotes, [s1] lowercase, [A1:p2] / [D1, p. 4] locators.
+_RANGE_CITATION = re.compile(r'\[\s*([SADM])(\d+)\s*[-–—]\s*(?:[SADM])?(\d+)\s*\]', re.I)
+_LOOSE_CITATION = re.compile(r'\[\s*\^?\s*([sadm])(\d+)\s*(?:[:,]\s*(?:p|pp|page|pages|section|§)\.?\s*[\w.\-–]+)?\s*\]',
+                             re.I)
+
+
 def _normalize_citations(answer: str, source_ids: set[str]) -> str:
     """Rewrite variant spellings to [S#] only when every ID was actually issued."""
+    def ranged(match: re.Match) -> str:
+        letter, first, last = match.group(1).upper(), int(match.group(2)), int(match.group(3))
+        ids = [f'{letter}{n}' for n in range(first, last + 1)] if 0 < last - first <= 12 else []
+        return ''.join(f'[{sid}]' for sid in ids) if ids and all(sid in source_ids for sid in ids) else match.group()
+
+    def loose(match: re.Match) -> str:
+        sid = f'{match.group(1).upper()}{match.group(2)}'
+        return f'[{sid}]' if sid in source_ids else match.group()
+
+    answer = _RANGE_CITATION.sub(ranged, answer)
+    answer = _LOOSE_CITATION.sub(loose, answer)
     def wrapped(match: re.Match) -> str:
         ids = [f'{letter}{number}' if letter else f'S{source_number}' for letter, number, source_number
                in re.findall(r'([SADM])\s?(\d+)|[Ss]ources?\s+(\d+)', match.group(1))]

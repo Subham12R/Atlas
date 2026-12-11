@@ -76,6 +76,29 @@ export function buildEvidence(message: EvidenceMessage): Map<string, Evidence> {
   return out
 }
 
+/** Rewrites the citation spellings models drift into -- [S1-S3], [S1; S2], [^S1], [s1],
+ * [A1:p2], (S1), 【S1】, [Source 1] -- as [S1] or [S1, S2], but only for IDs this reply was given;
+ * anything else is left as written. Mirrors the server's validate_citations for chat replies
+ * that stream straight to the screen. */
+export function normalizeCitations(content: string, known: { has: (id: string) => boolean }): string {
+  const all = (ids: string[]): boolean => ids.length > 0 && ids.every((id) => known.has(id))
+  // One bracket per group, [S1, S3]: the renderer shows a grouped citation as one pill.
+  const join = (ids: string[]): string => `[${ids.join(', ')}]`
+  return content
+    .replace(/\[\s*([SADM])(\d+)\s*[-–—]\s*(?:[SADM])?(\d+)\s*\]/gi, (m, l: string, a: string, b: string) => {
+      const first = Number(a), last = Number(b)
+      if (!(last > first && last - first <= 12)) return m
+      const ids = Array.from({ length: last - first + 1 }, (_, i) => `${l.toUpperCase()}${first + i}`)
+      return all(ids) ? join(ids) : m
+    })
+    .replace(/[[(【]\s*\^?\s*((?:[SADM]\s?\d+|Sources?\s+\d+)(?:\s*(?:[,;]|and)\s*(?:[SADM]\s?\d+|Sources?\s+\d+))*)\s*(?:[:,]\s*(?:p|pp|page|pages|section|§)\.?\s*[\w.\-–]+)?\s*[\])】]/gi,
+      (m, body: string) => {
+        const ids = [...body.matchAll(/([SADM])\s?(\d+)|Sources?\s+(\d+)/gi)]
+          .map((x) => (x[1] ? `${x[1].toUpperCase()}${x[2]}` : `S${x[3]}`))
+        return all(ids) ? join(ids) : m
+      })
+}
+
 /** IDs the text cites, in order of first use. */
 export function citedIds(content: string): string[] {
   const ids: string[] = []

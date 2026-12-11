@@ -176,3 +176,7 @@
 @keyframes ctx-give-a { 0%, 100% { scale: 1 1; } 38% { scale: 1 var(--ctx-give, 0.93); } 72% { scale: 1 1.03; } }
 
 @keyframes ctx-give-b { 0%, 100% { scale: 1 1; } 38% { scale: 1 var(--ctx-give, 0.93); } 72% { scale: 1 1.03; } }
+
+.ctx-acts { display: inline-flex; gap: 6px; }
+.ctx-act:disabled { opacity: 0.45; cursor: default; scale: 1; }
+.ctx-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.4; color: color-mix(in srgb, var(--bencho-fill-on) 52%, var(--bencho-fill-slab)); }

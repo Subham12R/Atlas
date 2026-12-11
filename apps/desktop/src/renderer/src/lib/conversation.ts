@@ -11,21 +11,72 @@ export interface HistoryTurn {
   content: string
 }
 
-export function conversationHistory(
-  messages: { sender: 'user' | 'assistant'; content: string }[]
-): HistoryTurn[] {
+/** A chat's older turns folded into a brief by the model (context compaction). Turns up to and
+ * including `throughId` are covered by `summary` and no longer sent one by one. */
+export interface Compaction {
+  summary: string
+  throughId: string
+  /** How many messages the brief covers, for display. */
+  messages: number
+  at: string
+}
+
+/** Longest brief sent; it counts against MAX_HISTORY_CHARS like any turn. */
+export const MAX_SUMMARY_CHARS = 8000
+/** Auto-compaction keeps at least this many of the newest messages verbatim. */
+export const KEEP_RECENT_MESSAGES = 6
+
+type Turn = { id?: string; sender: 'user' | 'assistant'; content: string }
+
+const usable = (m: Turn): boolean => !!m.content.trim() && !m.content.startsWith('**Error:**')
+
+/** The messages a compaction does not cover yet (everything after its last summarized one). */
+export function uncompacted<T extends Turn>(messages: T[], compaction?: Compaction | null): T[] {
+  if (!compaction) return messages
+  const index = messages.findIndex((m) => m.id === compaction.throughId)
+  return index < 0 ? messages : messages.slice(index + 1)
+}
+
+function recentTurns(messages: Turn[], budget: number, maxTurns: number): HistoryTurn[] {
   const turns: HistoryTurn[] = []
   let total = 0
-  for (let i = messages.length - 1; i >= 0 && turns.length < MAX_HISTORY_TURNS; i--) {
+  for (let i = messages.length - 1; i >= 0 && turns.length < maxTurns; i--) {
     const { sender, content } = messages[i]
-    if (!content.trim() || content.startsWith('**Error:**')) continue
+    if (!usable(messages[i])) continue
     // Keep the start of a long turn: it usually states the question or the answer.
     const text = content.length > MAX_TURN_CHARS ? `${content.slice(0, MAX_TURN_CHARS)}\n[truncated]` : content
-    if (total + text.length > MAX_HISTORY_CHARS) break
+    if (total + text.length > budget) break
     total += text.length
     turns.unshift({ role: sender, content: text })
   }
   return turns
+}
+
+/** The turns sent with the next message: the compaction brief (if any) as the opening
+ * exchange, then the newest uncompacted turns that fit. */
+export function conversationHistory(messages: Turn[], compaction?: Compaction | null): HistoryTurn[] {
+  if (!compaction) return recentTurns(messages, MAX_HISTORY_CHARS, MAX_HISTORY_TURNS)
+  const brief = `[Summary of the earlier part of this chat]\n${compaction.summary.slice(0, MAX_SUMMARY_CHARS)}`
+  const ack = 'Understood. I will continue from that summary.'
+  return [
+    { role: 'user', content: brief },
+    { role: 'assistant', content: ack },
+    ...recentTurns(uncompacted(messages, compaction), MAX_HISTORY_CHARS - brief.length - ack.length, MAX_HISTORY_TURNS - 2)
+  ]
+}
+
+/** Uncompacted messages the next turn would leave out because they no longer fit: the ones
+ * auto-compaction should fold into the brief. Empty while everything still fits. */
+export function overflowMessages<T extends Turn & { id: string }>(messages: T[], compaction?: Compaction | null): T[] {
+  const pending = uncompacted(messages, compaction).filter(usable)
+  const sent = conversationHistory(messages, compaction).length - (compaction ? 2 : 0)
+  return pending.slice(0, Math.max(0, pending.length - sent))
+}
+
+/** Messages to fold in when the user compacts by hand: all but the newest few. */
+export function compactableMessages<T extends Turn & { id: string }>(messages: T[], compaction?: Compaction | null, keep = KEEP_RECENT_MESSAGES): T[] {
+  const pending = uncompacted(messages, compaction).filter(usable)
+  return pending.slice(0, Math.max(0, pending.length - keep))
 }
 
 /** A bare "keep going" reply that carries no new request of its own. */

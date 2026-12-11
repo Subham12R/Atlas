@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest'
-import { MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, conversationHistory, followsSearch, isContinuation, resolveSearchPrompt } from './conversation'
+import { describe, expect, it } from 'vitest'
+import { MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, compactableMessages, conversationHistory, followsSearch, isContinuation, overflowMessages, resolveSearchPrompt } from './conversation'
 
 it('keeps the newest turns in order and skips errors and empty placeholders', () => {
   expect(conversationHistory([
@@ -63,4 +63,34 @@ it('keeps searching for a short follow-up to a searched turn, but not after plai
   ]
   expect(followsSearch('from adamas university', plain)).toBe(false)
   expect(followsSearch('from adamas university', [])).toBe(false)
+})
+
+describe('context compaction', () => {
+  const chat = Array.from({ length: 30 }, (_, i) => ({
+    id: `m${i}`, sender: (i % 2 ? 'assistant' : 'user') as 'user' | 'assistant', content: `turn ${i} ` + 'x'.repeat(2000)
+  }))
+  const brief = { summary: 'Goal: ship the Q3 plan.', throughId: 'm19', messages: 20, at: '2026-12-12T00:00:00Z' }
+
+  it('opens with the brief and sends only the turns after it', () => {
+    const turns = conversationHistory(chat, brief)
+    expect(turns[0]).toEqual({ role: 'user', content: expect.stringContaining('Goal: ship the Q3 plan.') })
+    expect(turns[1].role).toBe('assistant')
+    expect(turns.slice(2).every((t) => !/turn 1?\d /.test(t.content.slice(0, 8)))).toBe(true)
+    expect(turns.at(-1)?.content.startsWith('turn 29')).toBe(true)
+    expect(turns.reduce((n, t) => n + t.content.length, 0)).toBeLessThanOrEqual(MAX_HISTORY_CHARS)
+  })
+
+  it('reports the turns that no longer fit as overflow to fold in', () => {
+    const overflow = overflowMessages(chat, null)
+    expect(overflow.length).toBeGreaterThan(0)
+    expect(overflow[0].id).toBe('m0')
+    const kept = conversationHistory(chat).length
+    expect(overflow.length + kept).toBe(chat.length)
+    expect(overflowMessages(chat.slice(0, 4), null)).toEqual([])
+  })
+
+  it('manual compaction keeps the newest messages verbatim', () => {
+    const fold = compactableMessages(chat, brief)
+    expect(fold.map((m) => m.id)).toEqual(['m20', 'm21', 'm22', 'm23'])
+  })
 })

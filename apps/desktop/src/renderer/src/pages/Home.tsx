@@ -14,7 +14,7 @@ import type { Attachment, FileAttachment } from '@/components/ui/chatgpt-prompt-
 import { modeForTool, type AgentEvent } from '@/lib/agent-events.mjs'
 import type { ExecutionMode } from '@/lib/modes'
 import { supportsImageGeneration, type ChatIntent, type ComposerPreference } from '@/lib/chat-intent'
-import { conversationHistory, followsSearch, isContinuation, resolveSearchPrompt } from '@/lib/conversation'
+import { compactableMessages, conversationHistory, followsSearch, isContinuation, overflowMessages, resolveSearchPrompt, type Compaction } from '@/lib/conversation'
 
 interface UserProfile {
   name: string
@@ -28,6 +28,12 @@ type View = 'chat' | 'library' | 'profile' | 'help'
 import {
   ApiAborted,
   ApiError,
+  LocalOfflineError,
+  localOfflineFrom,
+  startLocalModel,
+  getProviderSettings,
+  getPermissionMode,
+  compactChat,
   closeSession,
   deleteMemoryThread,
   createSession,
@@ -43,6 +49,7 @@ import {
   type RouteDecision,
   type ToolPermission
 } from '@/lib/api'
+import { FOCUS_COMPOSER_EVENT } from '@/lib/shortcuts'
 
 const TOOL_PERMISSIONS_KEY = 'atlas.toolPermissions'
 
@@ -84,7 +91,8 @@ const MARKDOWN_INTENT_RE =
   /\b(create|make|write|generate|export|prepare|draft|save|turn|convert)\b[^!?\n]{0,90}(?:\bmarkdown\b|\.md\b|\bmd file\b)/i
 
 const PDF_INTENT_RE =
-  /\b(generate|create|make|write|build|export|prepare|draft|turn\s+(?:this|it|that)\s+into)\b[^.!?\n]{0,50}\b(pdf|printable\s+pdf)\b/i
+  // Verb stems and common slips ("createa pdf", "Create odf", "pfd") still mean a PDF.
+  /\b(generat\w*|creat\w*|make|mak|write|build|export|prepare|draft|turn\s+(?:this|it|that)\s+into)\b[^.!?\n]{0,50}\b(pdf|odf|pfd|pdg|printable\s+pdf)\b/i
 
 function detectPdfIntent(content: string): boolean {
   return PDF_INTENT_RE.test(content)
@@ -185,6 +193,11 @@ function Home(): React.JSX.Element {
   const [studioWidth, setStudioWidth] = useState(() =>
     typeof window !== 'undefined' ? Math.max(440, Math.min(760, Math.round(window.innerWidth * 0.48))) : 560
   )
+  /** Sends held back because the local model server was off, keyed by their card's message id. */
+  const pendingLocalStarts = useRef(new Map<string, {
+    chatId: string; content: string; tool: string | null; provider: string; model: string | null
+    attachments: Attachment[]; mode: ExecutionMode; draftKind: DraftKind; options: SendOptions
+  }>())
   const pendingToolApprovals = useRef(
     new Map<
       string,
@@ -370,6 +383,30 @@ function Home(): React.JSX.Element {
     )
   }
 
+  // App-wide shortcuts (listed in Settings > Shortcuts): ⌘, settings, ⌘. stop, ⌘/ focus composer.
+  const shortcutState = useRef({ activeChatId, openSettings, stop: handleStopSending })
+  useEffect(() => {
+    shortcutState.current = { activeChatId, openSettings, stop: handleStopSending }
+  })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return
+      const { activeChatId: chatId, openSettings: open, stop } = shortcutState.current
+      if (e.key === ',') {
+        e.preventDefault()
+        open('account')
+      } else if (e.key === '.' && chatId) {
+        e.preventDefault()
+        stop(chatId)
+      } else if (e.key === '/') {
+        e.preventDefault()
+        window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT))
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const handlePlanStatus = (messageId: string, planStatus: PlanStatus): void => {
     setChats((prev) =>
       prev.map((chat) => ({
@@ -445,6 +482,40 @@ function Home(): React.JSX.Element {
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+  }
+
+  /** Fold these messages (and the chat's earlier brief) into a new brief and save it on the
+   * chat. Returns the new compaction, or null when the model could not summarize. */
+  const foldIntoBrief = async (chatId: string, fold: Message[], previous: Compaction | null,
+    provider: string | null, model: string | null | undefined): Promise<Compaction | null> => {
+    const last = fold[fold.length - 1]
+    if (!last) return null
+    setChats((prev) => prev.map((chat) => chat.id === chatId ? { ...chat, isCompacting: true } : chat))
+    try {
+      const result = await compactChat(provider && provider !== 'auto' ? provider : 'local', model ?? null,
+        fold.map((m) => ({ role: m.sender, content: m.content })), previous?.summary ?? '')
+      const next: Compaction = {
+        summary: result.summary, throughId: last.id,
+        messages: (previous?.messages ?? 0) + fold.length, at: new Date().toISOString()
+      }
+      setChats((prev) => prev.map((chat) => chat.id === chatId ? { ...chat, compaction: next, isCompacting: false } : chat))
+      return next
+    } catch (err) {
+      setChats((prev) => prev.map((chat) => chat.id === chatId ? { ...chat, isCompacting: false } : chat))
+      toast.push({ id: `compact-${chatId}`, scope: chatId, ttl: 7000, title: 'Could not compact this chat', description: friendlyErrorMessage(err, 'The model did not return a summary.'),
+        glyph: { type: 'cells', cols: 1, cells: ['red'] } })
+      return null
+    }
+  }
+
+  /** Manual "Compact now": everything but the newest few messages goes into the brief. */
+  const handleCompactChat = (chatId: string): void => {
+    const chat = chats.find((c) => c.id === chatId)
+    if (!chat || chat.isSending || chat.isCompacting) return
+    const fold = compactableMessages(chat.messages, chat.compaction)
+    if (fold.length < 2) return
+    const lastReply = [...chat.messages].reverse().find((m) => m.sender === 'assistant' && m.provider)
+    void foldIntoBrief(chatId, fold, chat.compaction ?? null, lastReply?.provider ?? chat.provider, lastReply?.model ?? chat.model)
   }
 
   const handleSendMessage = async (
@@ -546,7 +617,7 @@ function Home(): React.JSX.Element {
           : `file:///${formattedPath}`
         messageAttachments.push({ kind: 'image', path: fileUrl })
       } else {
-        messageAttachments.push({ kind: 'file', name: att.name })
+        messageAttachments.push({ kind: 'file', name: att.name, chars: att.content.length })
       }
     }
 
@@ -700,12 +771,16 @@ function Home(): React.JSX.Element {
       let finished: Message
       try {
         const docs = loadDocuments()
-        const context = history.map(m => {
+        const chatContext = history.map(m => {
           const source = m.document?.markdown ?? docs.find(d => d.id === m.document?.docId)?.html
           return `${m.sender}: ${source ?? m.content}`
         }).join('\n\n').slice(-18000)
+        // Attached files are source material: they go in the context (which the server trims
+        // to the model's window), not in the instruction, which is capped at 8,000 characters.
+        const files = applyAttachments('', attachments).trim().slice(0, 120_000)
+        const context = files ? `Attached files:\n${files}\n\nConversation:\n${chatContext}` : chatContext
         const document = await createChatFile({
-          id, format, provider, model, context, instruction: applyAttachments(content, attachments)
+          id, format, provider, model, context, instruction: content.trim().slice(0, 8000) || 'Write the document from the attached files.'
         }, controller.signal)
         finished = { ...reply, document }
       } catch (error) {
@@ -731,8 +806,10 @@ function Home(): React.JSX.Element {
       const requestedAgentMode = modeForTool(resolvedTool)
       // Auto model: the router picks provider/model (cloud only with opt-in). Auto intent:
       // it also classifies the mode and may add a tool call based on prompt requirements.
-      const route = approvedToolOverride
-        ? (approvedToolOverride.route ?? null)
+      // A tool-approval continuation brings its route; a resend after starting the local
+      // model brings none, so Auto must still route it (the provider is still 'auto').
+      const route = approvedToolOverride?.route
+        ? approvedToolOverride.route
         : autoModel || (mode === 'auto' && requestedAgentMode === 'chat')
           ? await routeTurn(content.trim() || 'Describe the attached image.', mode,
               autoModel ? undefined : { provider, model: model || '' },
@@ -741,6 +818,7 @@ function Home(): React.JSX.Element {
                 followsSearch: followsSearch(content, history),
                 hasAttachments: attachments.some((a) => a.kind === 'file') })
           : null
+      if (route?.state === 'local_offline' && route.local_offline) throw new LocalOfflineError(route.local_offline)
       if (route && (
         !['ready', 'degraded'].includes(route.state) || !route.model || !route.provider ||
         (!autoModel && route.provider !== provider) ||
@@ -824,9 +902,17 @@ function Home(): React.JSX.Element {
       if (profile) {
         promptToSend = buildPersonalizationContext(profile) + promptToSend
       }
+      // Older turns that no longer fit are folded into the chat's brief first (automatic
+      // context compaction), so the model keeps their substance instead of losing them.
+      let compaction = baseChat.compaction ?? null
+      const overflow = overflowMessages(history, compaction)
+      if (overflow.length >= 2) {
+        compaction = await foldIntoBrief(targetChatId, overflow, compaction, chatProvider, chatModel) ?? compaction
+        if (controller.signal.aborted) throw new ApiAborted('request aborted')
+      }
       // Bounded transcript of this chat before the current prompt (a retry excludes the
       // reply it replaces); the server resets the session's conversation to it.
-      const transcript = conversationHistory(history)
+      const transcript = conversationHistory(history, compaction)
       // A search-mode continuation searches the previous search question, not the word itself.
       const agentPrompt = appContext + resolveSearchPrompt(content, history)
 
@@ -936,6 +1022,31 @@ function Home(): React.JSX.Element {
       }
 
       const handleAgentEvent = (event: AgentEvent): void => {
+        if (event.type === 'approval.required' || event.type === 'approval.resolved') {
+          setChats((prev) => prev.map((chat) => chat.id !== targetChatId ? chat : {
+            ...chat,
+            messages: chat.messages.map((m) => {
+              if (m.id !== assistantMsgId) return m
+              const approvals = m.appApprovals ?? []
+              if (event.type === 'approval.required') {
+                return { ...m, runPhase: 'Waiting for your approval', appApprovals: [...approvals, {
+                  runId: event.run_id ?? '', callId: event.call_id, tool: event.tool ?? '', app: event.app ?? '',
+                  summary: event.summary || 'Make a change in a connected app', arguments: event.arguments ?? '', status: 'pending' as const
+                }] }
+              }
+              if (event.automatic) {
+                // Permission mode "Don't ask": the change already ran; list it in the reply.
+                return { ...m, appApprovals: [...approvals, {
+                  runId: event.run_id ?? '', callId: event.call_id, tool: event.tool ?? '', app: '',
+                  summary: event.summary || 'Changed something in a connected app', arguments: '', status: 'approved' as const, automatic: true
+                }] }
+              }
+              return { ...m, appApprovals: approvals.map((a) => a.callId === event.call_id
+                ? { ...a, status: event.approved ? 'approved' as const : 'declined' as const } : a) }
+            })
+          }))
+          return
+        }
         if (event.type === 'assistant.delta') {
           handleStreamToken(event.text)
           return
@@ -1031,6 +1142,8 @@ function Home(): React.JSX.Element {
             images: imagePayloads,
             recent: transcript,
             reasoning,
+            apps: 'write',
+            confirm_changes: getPermissionMode() === 'ask',
             attachments: attachments
               .filter((att): att is FileAttachment => att.kind === 'file')
               .map((att) => ({ id: att.id, name: att.name, mime: 'text/plain', content: att.content }))
@@ -1082,8 +1195,32 @@ function Home(): React.JSX.Element {
         err,
         'Could not reach the model. Check that the Atlas server is running.'
       )
-      const errorText = `**Error:** ${detail}`
       const pendingId = assistantMsgId
+
+      // The local model server is off: offer to start it (or use cloud once) instead of an error.
+      const offline = err instanceof LocalOfflineError ? err.server
+        : err instanceof Error && !retryOf ? localOfflineFrom(err.message) : null
+      if (offline) {
+        const settings = await getProviderSettings().catch(() => ({} as Awaited<ReturnType<typeof getProviderSettings>>))
+        const cardId = pendingId ?? `msg-${Date.now()}-local`
+        pendingLocalStarts.current.set(cardId, {
+          chatId: targetChatId, content, tool, provider, model, attachments, mode, draftKind, options
+        })
+        const card: Message = {
+          id: cardId, sender: 'assistant', content: '', timestamp: timestamp(),
+          localOffline: {
+            app: offline.app, model: offline.model, status: 'idle',
+            cloudAvailable: Object.entries(settings).some(([id, s]) => id !== 'local' && s.configured)
+          }
+        }
+        setChats((prev) => prev.map((chat) => chat.id !== targetChatId ? chat : {
+          ...chat, isSending: false,
+          messages: chat.messages.some((m) => m.id === cardId)
+            ? chat.messages.map((m) => m.id === cardId ? card : m) : [...chat.messages, card]
+        }))
+        return
+      }
+      const errorText = `**Error:** ${detail}`
 
       setChats((prev) =>
         prev.map((chat) => {
@@ -1216,6 +1353,7 @@ function Home(): React.JSX.Element {
             onMessageRevealed={handleMessageRevealed}
             onStopSending={handleStopSending}
             onRetryMessage={handleRetryMessage}
+            onCompactChat={handleCompactChat}
             onPlanStatus={handlePlanStatus}
             onToolApprovalDecision={(messageId, decision) => {
               const pending = pendingToolApprovals.current.get(messageId)
@@ -1263,6 +1401,46 @@ function Home(): React.JSX.Element {
                   approvalMessageId: messageId
                 }
               )
+            }}
+            onAppApprovalStatus={(messageId, callId, status) => {
+              setChats((prev) => prev.map((chat) => ({
+                ...chat,
+                messages: chat.messages.map((m) => m.id !== messageId ? m : {
+                  ...m, appApprovals: m.appApprovals?.map((a) => a.callId === callId ? { ...a, status } : a)
+                })
+              })))
+            }}
+            onLocalModelAction={(messageId, action) => {
+              const pending = pendingLocalStarts.current.get(messageId)
+              if (!pending) return
+              const setCard = (patch: Partial<NonNullable<Message['localOffline']>>): void =>
+                setChats((prev) => prev.map((chat) => chat.id !== pending.chatId ? chat : {
+                  ...chat, messages: chat.messages.map((m) => m.id === messageId && m.localOffline
+                    ? { ...m, localOffline: { ...m.localOffline, ...patch } } : m)
+                }))
+              const resend = (provider: string, options: SendOptions): void => {
+                pendingLocalStarts.current.delete(messageId)
+                void handleSendMessage(pending.content, pending.tool, provider, pending.model,
+                  pending.attachments, pending.mode, pending.draftKind, options, undefined,
+                  { skipUserMessage: true })
+              }
+              if (action === 'cloud') {
+                setCard({ status: 'ready', detail: undefined })
+                resend('auto', { ...pending.options, allowCloud: true })
+                return
+              }
+              setCard({ status: 'starting', detail: undefined })
+              let failed: string | null = null
+              void startLocalModel((event) => {
+                if (event.phase === 'error') failed = event.message
+                else setCard({ status: 'starting', detail: event.message })
+              }).then(() => {
+                if (failed) setCard({ status: 'failed', detail: failed })
+                else {
+                  setCard({ status: 'ready', detail: undefined })
+                  resend(pending.provider, pending.options)
+                }
+              }, (error: unknown) => setCard({ status: 'failed', detail: friendlyErrorMessage(error, 'Could not start the local model.') }))
             }}
             openThread={openThread}
             onOpenSettings={() => openSettings('connections')}

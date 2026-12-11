@@ -127,20 +127,59 @@ class ConnectionsTests(unittest.TestCase):
             types.SimpleNamespace(name='GMAIL_UNMARKED', description='?', input_schema={}, annotations=None),
         ]
 
-        async def fake_with_mcp(work):
+        async def fake_with_mcp(work, toolkit, preload=None):
             session = mock.AsyncMock()
             session.list_tools.return_value = types.SimpleNamespace(tools=tools, next_cursor=None)
             session.call_tool.return_value = types.SimpleNamespace(
                 is_error=False, structured_content={'messages': []}, content=[])
             return await work(session)
 
-        with mock.patch.object(connections, '_with_mcp', fake_with_mcp):
+        accounts = mock.AsyncMock(return_value=[{'id': 'ca1', 'toolkit': 'gmail'}])
+        with mock.patch.object(connections, '_with_mcp', fake_with_mcp), \
+                mock.patch.object(connections, 'active_accounts', accounts):
             names = [t['name'] for t in asyncio.run(connections.read_tools())]
             self.assertEqual(names, ['GMAIL_FETCH_EMAILS'])
             self.assertEqual(asyncio.run(connections.run_read_tool('GMAIL_FETCH_EMAILS', {})),
                              {'result': {'messages': []}})
             with self.assertRaisesRegex(connections.ConnectionError_, 'read-only'):
                 asyncio.run(connections.run_read_tool('GMAIL_SEND_EMAIL', {'to': 'x'}))
+            # A write runs only when the caller says the user approved it.
+            self.assertEqual(asyncio.run(connections.run_tool('GMAIL_SEND_EMAIL', {'to': 'x'}, allow_write=True)),
+                             {'result': {'messages': []}})
+            all_names = [t['name'] for t in asyncio.run(connections.read_tools(include_writes=True))]
+            self.assertIn('GMAIL_SEND_EMAIL', all_names)
+
+    def test_one_failing_app_does_not_hide_the_others(self):
+        connections.clear_cache()
+        gmail = [types.SimpleNamespace(name='GMAIL_FETCH_EMAILS', description='Fetch', input_schema={},
+                                       annotations=types.SimpleNamespace(read_only_hint=True))]
+        github = [types.SimpleNamespace(name='GITHUB_LIST_REPOS', description='List', input_schema={},
+                                        annotations=types.SimpleNamespace(read_only_hint=True))]
+        preloads = []
+
+        async def fake_with_mcp(work, toolkit, preload=None):
+            preloads.append((toolkit, preload))
+            if toolkit == 'github' and preload is None:
+                raise connections.ConnectionError_('Github tools are unavailable right now (SSE stream ended).')
+            if toolkit == 'github' and 'GITHUB_BAD' in preload:
+                raise connections.ConnectionError_('Could not open the app tools session: '
+                                                   'Invalid preload tool slugs: GITHUB_BAD.')
+            session = mock.AsyncMock()
+            session.list_tools.return_value = types.SimpleNamespace(
+                tools=gmail if toolkit == 'gmail' else github, next_cursor=None)
+            return await work(session)
+
+        accounts = mock.AsyncMock(return_value=[{'id': 'a', 'toolkit': 'gmail'}, {'id': 'b', 'toolkit': 'github'}])
+        important = mock.AsyncMock(return_value=['GITHUB_LIST_REPOS', 'GITHUB_BAD'])
+        with mock.patch.object(connections, '_with_mcp', fake_with_mcp), \
+                mock.patch.object(connections, 'active_accounts', accounts), \
+                mock.patch.object(connections, '_important_tools', important):
+            tools = asyncio.run(connections.read_tools(refresh=True))
+        self.assertEqual({t['name']: t['toolkit'] for t in tools},
+                         {'GMAIL_FETCH_EMAILS': 'gmail', 'GITHUB_LIST_REPOS': 'github'})
+        self.assertIn(('github', ['GITHUB_LIST_REPOS']), preloads)  # retried without the rejected slug
+        self.assertEqual(connections.unavailable_apps(), {})
+        connections.clear_cache()
 
     def test_app_tool_reports_missing_key(self):
         result = asyncio.run(apps.app_tools(None, apps.AppToolsInput()))

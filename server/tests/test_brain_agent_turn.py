@@ -64,10 +64,10 @@ class BrainTurnTests(unittest.IsolatedAsyncioTestCase):
         registry = ToolRegistry([ToolSpec(name=name, input_model=Inputs, handler=search)
                                  for name in ('web_search', 'fetch_page', 'memory_search',
                                               'calculator', 'compare_sources', 'current_datetime',
-                                              'date_math')])
+                                              'date_math', 'app_tools', 'app_read')])
         with patch('brain.brain.build_context', return_value=('memory', {'hits': []})) as recall, \
              patch('agents.runner.default_registry', return_value=registry):
-            await run_selected(AgentTurnRequest(prompt='real question', mode='tools'),
+            await run_selected(AgentTurnRequest(prompt='real question', mode='tools', apps='read'),
                                self.brain, 'openai', 'gpt-4o', lambda event: None,
                                asyncio.Event())
         recall.assert_called_once_with(self.brain.store, None, 'real question',
@@ -76,7 +76,7 @@ class BrainTurnTests(unittest.IsolatedAsyncioTestCase):
                                        doc_k=self.brain.doc_k, doc_budget=self.brain.doc_budget,
                                        doc_max_distance=self.brain.doc_max_distance,
                                        entity_distance=self.brain.entity_distance,
-                                       followup_context='')
+                                       followup_context='', candidate_sink=[])
         self.assertEqual(self.stored, [('user', 'real question'), ('assistant', 'answer')])
 
     async def test_normal_send_and_stream_use_same_boundary(self):

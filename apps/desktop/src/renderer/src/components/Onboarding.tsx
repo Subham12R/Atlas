@@ -12,7 +12,7 @@ interface OnboardingProps {
 const TOTAL_STEPS = 2
 
 /** Small circular "continue" button, echoing the return-arrow on a macOS
- * lock screen's password field. */
+ * sign-in field. */
 function ContinueButton({
   onClick,
   disabled,
@@ -65,8 +65,8 @@ function ContinueButton({
   )
 }
 
-/** Content-area overlay below the title bar — same slot as LockScreen. Only
- * asks for a name + optional avatar; app lock and theme are configured later
+/** Content-area overlay below the title bar. Only
+ * asks for a name + optional avatar; theme is configured later
  * from Settings, not during onboarding. */
 export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.Element {
   const [step, setStep] = useState(1)
@@ -159,7 +159,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
       setSaving(true)
       setError(null)
       try {
-        // A local profile: no email or password. App lock is optional, in Profile.
+        // A local profile: no email or password.
         const ok = await window.api.registerUser({ name: name.trim(), avatarDataUrl })
         if (!ok) {
           setError('Could not save your profile.')
@@ -274,8 +274,7 @@ export default function Onboarding({ onComplete }: OnboardingProps): React.JSX.E
               data-gsap-line
               className="font-sans tracking-tighter md:text-xl text-[#71717A] dark:text-white/60 max-w-4xl"
             >
-              Add your name and, if you like, a profile picture. Everything stays on this Mac. You
-              can set an app password later in Profile.
+              Add your name and, if you like, a profile picture. Everything stays on this Mac.
             </p>
           </>
         )}

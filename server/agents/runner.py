@@ -13,7 +13,8 @@ from prompts import evidence_system_prompt
 from budget import char_budget, fit_history, fit_items, local_max_tokens, local_num_ctx
 from adapters.base import AdapterTurn, ImageInput, TurnMessage
 from tools.contracts import AgentTurnRequest, ToolContext, ToolRunBudget, reasoning_events
-from tools.registry import default_registry
+from tools.registry import ToolDenied, default_registry
+from websearch import SearchUnavailable
 from brain.scoring import grounding
 from .query_rewrite import needs_rewrite, rewrite_query
 from .research import (CITATION, DISAMBIGUATION, agent_timeout_seconds, document_sources,
@@ -59,7 +60,7 @@ MODE_TOOLS = {
     'tools': frozenset({'web_search', 'fetch_page', 'memory_search',
                         'search_attached_files', 'read_attached_file',
                         'calculator', 'compare_sources', 'current_datetime', 'date_math',
-                        'app_tools', 'app_read'})
+                        'app_tools', 'app_read', 'app_write'})
 }
 
 
@@ -73,6 +74,83 @@ def answer_grounding(answer: str, sources: dict) -> dict:
     for claim in result['claims']:
         claim['ids'] = claim['ids'][:8]
     return result
+
+# A model that passes bad arguments (a wrong file id, malformed JSON) or whose tool hits an
+# error can correct itself or answer without it. The run still stops on its own limits (time,
+# budget, cancel) and on a call to a tool it was not offered: with private files in scope that
+# is what a prompt injection would try, so it fails closed.
+_RECOVERABLE_DENIALS = ('tool output exceeds limit',)
+
+
+def _recoverable(error: Exception) -> bool:
+    if isinstance(error, SearchUnavailable):
+        return False
+    if isinstance(error, ToolDenied):
+        return str(error) in _RECOVERABLE_DENIALS
+    return True
+
+
+def _model_facing(error: Exception) -> str:
+    """Argument mistakes are explained so the model can fix them; other tool failures stay
+    generic, so a tool's internal error text never reaches the model or the user."""
+    if isinstance(error, (ValueError, json.JSONDecodeError)) and not isinstance(error, ToolDenied):
+        text = str(error).splitlines()[0][:300] if str(error) else 'invalid arguments'
+        return f'{text}. Fix the arguments or continue without this tool.'
+    return 'the tool is unavailable right now. Continue without it.'
+
+
+# Write calls waiting for the user: (run_id, call_id) -> future resolved by the approval endpoint.
+_approvals: dict[tuple[str, str], asyncio.Future] = {}
+APPROVAL_WAIT_SECONDS = 300
+
+
+def resolve_approval(run_id: str, call_id: str, approved: bool) -> bool:
+    """Called by the API when the user answers; False if nothing is waiting."""
+    future = _approvals.get((run_id, call_id))
+    if future is None or future.done():
+        return False
+    future.set_result(approved)
+    return True
+
+
+async def _await_approval(call, args: dict, context: ToolContext, emit) -> bool:
+    """Pause the run until the user allows or declines this write; time spent waiting does
+    not count against the run's deadline."""
+    tool = str(args.get('tool') or call.name)
+    if not context.confirm_changes:
+        # The user chose not to be asked: record the change in the run, then go ahead.
+        emit({'type': 'approval.resolved', 'run_id': context.run_id, 'call_id': call.id, 'approved': True,
+              'tool': tool[:120], 'summary': str(args.get('summary') or f'Run {tool}')[:300], 'automatic': True})
+        return True
+    future = asyncio.get_running_loop().create_future()
+    key = (context.run_id, call.id)
+    _approvals[key] = future
+    emit({'type': 'approval.required', 'run_id': context.run_id, 'call_id': call.id,
+          'tool': tool[:120], 'app': tool.split('_')[0].lower()[:60],
+          'summary': str(args.get('summary') or f'Run {tool}')[:300],
+          'arguments': json.dumps(args.get('arguments', {}), ensure_ascii=False, default=str)[:2000]})
+    started = time.monotonic()
+    stopped = asyncio.ensure_future(context.cancelled.wait())
+    try:
+        done, _ = await asyncio.wait({future, stopped}, timeout=APPROVAL_WAIT_SECONDS,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        approved = future in done and future.result() is True
+    finally:
+        stopped.cancel()
+        _approvals.pop(key, None)
+        context.deadline += time.monotonic() - started
+    emit({'type': 'approval.resolved', 'run_id': context.run_id, 'call_id': call.id, 'approved': approved})
+    return approved
+
+
+def _attachment_index(context: ToolContext) -> str:
+    if not context.attachments:
+        return ''
+    lines = '\n'.join(f'- attachment_id "{entry.id}": {entry.name} ({len(entry.content)} characters)'
+                      for entry in context.attachments.values())
+    return ('\nThe user attached these files for this turn. Read them with read_attached_file or '
+            'search_attached_files, passing the attachment_id exactly as listed:\n' + lines)
+
 
 async def run_tool_loop(adapter, question: str, context: ToolContext,
                         emit: Callable[[dict], None]) -> str:
@@ -89,56 +167,65 @@ async def run_tool_loop(adapter, question: str, context: ToolContext,
         evidence_system_prompt() + ' Use only the offered read-only tools, and only when they help '
         'answer the question; stop calling tools once you have enough evidence.' + (
             " For the user's email, calendar, files or other connected apps, call app_tools to find "
-            'a tool, then app_read with arguments that match its parameters. You can read from '
-            'apps but not send, post or change anything; say so if asked to.'
-            if 'app_read' in context.allowed_tools else ''))),
+            'a tool, then app_read with arguments that match its parameters.' + (
+                ' To send, create, update or delete something, call app_write with a tool marked '
+                'writes: true and a one-sentence summary; the user approves each call before it runs, '
+                'and may decline. Only make changes the user asked for.'
+                if 'app_write' in context.allowed_tools else
+                ' You can read from apps but not send, post or change anything; say so if asked to.')
+            if 'app_read' in context.allowed_tools else '') + _attachment_index(context))),
         TurnMessage(role='user', content=question)]
     seen = set()
     used_app_tool = False
     fetched_source_ids: set[str] = set()
     concurrent = asyncio.Semaphore(3)
-    for _ in range(budget.max_rounds):
-        context.check()
+    async def provider_turn(offered: list[dict]):
+        stream_turn = getattr(adapter, 'stream_turn', None)
+        if stream_turn is None:
+            return await adapter.run_turn(messages, offered)
+        text_parts, calls = [], []
+        stop_reason = 'stop'
+        async for event in stream_turn(messages, offered):
+            if event.kind == 'text.delta':
+                text_parts.append(event.text)
+            elif event.kind == 'reasoning.delta' and event.text:
+                for item in reasoning_events(context.run_id, event.text):
+                    emit(item)
+            elif event.kind == 'tool.call' and event.call is not None:
+                calls.append(event.call)
+            elif event.kind == 'turn.final':
+                stop_reason = event.stop_reason or stop_reason
+        return AdapterTurn(text=''.join(text_parts), calls=tuple(calls), stop_reason=stop_reason)
 
-        async def provider_turn():
-            stream_turn = getattr(adapter, 'stream_turn', None)
-            if stream_turn is None:
-                return await adapter.run_turn(messages, tools)
-            text_parts, calls = [], []
-            stop_reason = 'stop'
-            async for event in stream_turn(messages, tools):
-                if event.kind == 'text.delta':
-                    text_parts.append(event.text)
-                elif event.kind == 'reasoning.delta' and event.text:
-                    for item in reasoning_events(context.run_id, event.text):
-                        emit(item)
-                elif event.kind == 'tool.call' and event.call is not None:
-                    calls.append(event.call)
-                elif event.kind == 'turn.final':
-                    stop_reason = event.stop_reason or stop_reason
-            return AdapterTurn(text=''.join(text_parts), calls=tuple(calls),
-                               stop_reason=stop_reason)
-
-        turn = await asyncio.wait_for(provider_turn(),
+    async def next_turn(offered: list[dict]):
+        turn = await asyncio.wait_for(provider_turn(offered),
                                       timeout=max(0.01, context.deadline - time.monotonic()))
         for item in reasoning_events(context.run_id, turn.reasoning):
             emit(item)
         budget.rounds += 1
+        return turn
+
+    def finish(text: str) -> str:
+        evidence_ids = set(context.sources)
+        # Incidental recall is available to cite, but a mailbox or calendar read
+        # only needs citations for sources explicitly retrieved in this loop.
+        required = fetched_source_ids if used_app_tool else evidence_ids
+        if not needs_citation_review(text, required, evidence_ids):
+            return text
+        answer, invalid = validate_citations(text, evidence_ids)
+        if invalid or missing_citation(answer, required):
+            context.degraded_reason = 'invalid or missing citations'
+            emit({'type': 'tool.failed', 'run_id': context.run_id,
+                  'tool': 'citation_check', 'reason': context.degraded_reason})
+        return answer
+
+    for _ in range(budget.max_rounds):
+        context.check()
+        turn = await next_turn(tools)
         if not turn.calls:
-            evidence_ids = set(context.sources)
-            # Incidental recall is available to cite, but a mailbox or calendar read
-            # only needs citations for sources explicitly retrieved in this loop.
-            required = fetched_source_ids if used_app_tool else evidence_ids
-            if not needs_citation_review(turn.text, required, evidence_ids):
-                return turn.text
-            answer, invalid = validate_citations(turn.text, evidence_ids)
-            if invalid or missing_citation(answer, required):
-                context.degraded_reason = 'invalid or missing citations'
-                emit({'type': 'tool.failed', 'run_id': context.run_id,
-                      'tool': 'citation_check', 'reason': context.degraded_reason})
-            return answer
-        if not turn.calls or len(turn.calls) > budget.max_calls - budget.calls:
-            raise ValueError('model tool-call budget exhausted')
+            return finish(turn.text)
+        if len(turn.calls) > budget.max_calls - budget.calls:
+            break  # Out of tool calls: answer from what has been gathered (below).
         for call in turn.calls:
             if not call.id or call.id in seen:
                 raise ValueError('repeated or missing model call ID')
@@ -159,12 +246,24 @@ async def run_tool_loop(adapter, question: str, context: ToolContext,
                             and re.fullmatch(r'[A-Za-z0-9_ -]{1,120}', target)):
                         started['query'] = target.replace('_', ' ').lower()
                     emit(started)
+                    if call.name in context.allowed_tools and registry.lookup(call.name).effect == 'write':
+                        if not await _await_approval(call, args, context, emit):
+                            emit({'type': 'tool.failed', 'run_id': context.run_id, 'tool': call.name,
+                                  'call_id': call.id, 'reason': 'declined by you'})
+                            return TurnMessage(role='tool', tool_call_id=call.id, content=json.dumps(
+                                {'error': 'The user declined this action. Do not retry it; tell the user '
+                                          'what you would have done.'}))
+                        context.approved_calls = context.approved_calls | {call.id}
                     result = await registry.run(call.name, args, context, budget, call.id)
-                except Exception:
+                except Exception as error:
                     emit({'type': 'tool.failed', 'run_id': context.run_id,
                           'tool': call.name, 'call_id': call.id,
                           'reason': 'invalid or unavailable tool call'})
-                    raise
+                    if not _recoverable(error):
+                        raise
+                    # Hand the error back so the model can fix the call or answer without it.
+                    return TurnMessage(role='tool', tool_call_id=call.id, content=json.dumps(
+                        {'error': f'{call.name} failed: {_model_facing(error)}'}))
                 emit({'type': 'tool.completed', 'run_id': context.run_id,
                       'tool': call.name, 'call_id': call.id})
                 fetched_source_ids.update(result.source_ids)
@@ -201,7 +300,19 @@ async def run_tool_loop(adapter, question: str, context: ToolContext,
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-    raise ValueError('model tool-round budget exhausted')
+    # The tool budget ran out before the model stopped asking. Answer from the evidence
+    # gathered so far instead of failing the whole run.
+    context.check()
+    emit({'type': 'tool.progress', 'run_id': context.run_id, 'phase': 'Tool limit reached; writing the answer'})
+    messages.append(TurnMessage(role='user', content=(
+        'You have used all available tool calls. Answer now from the tool results above, '
+        'citing them, and say plainly what you could not check.')))
+    turn = await next_turn([])
+    if not turn.text.strip():
+        raise ValueError('model tool-round budget exhausted')
+    if not context.degraded_reason:
+        context.degraded_reason = 'tool limit reached'
+    return finish(turn.text)
 
 
 async def run_selected(body: AgentTurnRequest, session_adapter, provider: str,
@@ -250,8 +361,10 @@ async def run_selected(body: AgentTurnRequest, session_adapter, provider: str,
         enabled = enabled - {'memory_search'}
     if not body.attachments:
         enabled = enabled - {'search_attached_files', 'read_attached_file'}
-    if not connections.api_key():
-        enabled = enabled - {'app_tools', 'app_read'}
+    if not connections.api_key() or body.apps == 'off':
+        enabled = enabled - {'app_tools', 'app_read', 'app_write'}
+    elif body.apps != 'write':
+        enabled = enabled - {'app_write'}
     if body.mode == 'tools' and (brain is not None or body.attachments):
         # ponytail: local-only grant when private context is in scope; split public/private
         # tool runs explicitly if cross-source workflows become necessary.
@@ -261,7 +374,8 @@ async def run_selected(body: AgentTurnRequest, session_adapter, provider: str,
     context = ToolContext(run_id=run_id, allowed_tools=enabled,
                           thread_id=getattr(brain, 'thread_id', None),
                           attachments={entry.id: entry for entry in body.attachments},
-                          deadline=time.monotonic() + agent_timeout_seconds(provider), cancelled=cancelled)
+                          deadline=time.monotonic() + agent_timeout_seconds(provider), cancelled=cancelled,
+                          confirm_changes=body.confirm_changes)
     sources = []
     if body.mode == 'tools':
         if body.images:
@@ -331,11 +445,18 @@ async def run_selected(body: AgentTurnRequest, session_adapter, provider: str,
         writer.reasoning = 'low'
     recent = body.recent
     evidence_lines = [f"[{s['source_id']}] {s['title']} ({s['url']}): {s['snippet']}" for s in sources]
+    file_limit = 30000
     if provider == 'local':
-        # Small local windows: evidence first, then as much recent chat as still fits.
+        # Small local windows: files the user attached first (they asked about them), then
+        # evidence, then as much recent chat as still fits. Without a share of their own the
+        # files arrive past the window's end and the model answers as if none were attached.
         room = char_budget(local_num_ctx(), local_max_tokens()) - len(messages[0].content) - len(body.prompt)
-        evidence_lines = fit_items([line[:1200] for line in evidence_lines], int(room * 0.6))
-        recent = fit_history(recent, max(0, room - sum(len(line) + 1 for line in evidence_lines)))
+        file_room = int(room * 0.55) if body.attachments else 0
+        if body.attachments:
+            file_limit = max(400, file_room // len(body.attachments) - 120)
+        rest = room - file_room
+        evidence_lines = fit_items([line[:1200] for line in evidence_lines], int(rest * 0.6))
+        recent = fit_history(recent, max(0, rest - sum(len(line) + 1 for line in evidence_lines)))
     messages.extend(TurnMessage(role=turn.role, content=turn.content) for turn in recent)
     if body.mode == 'search_web':
         messages.append(TurnMessage(role='evidence', content='\n'.join(evidence_lines)))
@@ -346,11 +467,13 @@ async def run_selected(body: AgentTurnRequest, session_adapter, provider: str,
             source_id = f'A{index + 1}'
             record = {'source_id': source_id, 'attachment_id': entry.id,
                       'filename': entry.name, 'section': 'selected file',
-                      'excerpt': entry.content[:30000]}
+                      'excerpt': entry.content[:file_limit]}
             context.sources[source_id] = record
             attachment_sources.append({k: v for k, v in record.items() if k != 'excerpt'})
+            cut = (f"\n[Only the first {file_limit} of {len(entry.content)} characters fit; "
+                   'say so if the answer may depend on the rest.]' if len(entry.content) > file_limit else '')
             local_files.append(f"[{source_id} User-provided file: {entry.name}]\n"
-                               f"{record['excerpt']}\n[End file]")
+                               f"{record['excerpt']}{cut}\n[End file]")
             emit({'type': 'attachment.found', 'run_id': run_id,
                   'attachment': {k: v for k, v in record.items() if k != 'excerpt'}})
         messages.append(TurnMessage(role='evidence', content='\n'.join(local_files)))

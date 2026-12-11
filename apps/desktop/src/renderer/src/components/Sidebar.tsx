@@ -212,7 +212,6 @@ export default function Sidebar({
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   const [showAccount, setShowAccount] = useState(false)
-  const [canLock, setCanLock] = useState(false)
   const [profile, setProfile] = useState<{ name: string; avatarDataUrl: string | null }>({ name: '', avatarDataUrl: null })
   const [connected, setConnected] = useState(0)
 
@@ -234,7 +233,6 @@ export default function Sidebar({
   }, [])
 
   useEffect(() => {
-    if (showAccount) window.api.hasAppPassword().then(setCanLock, () => setCanLock(false))
   }, [showAccount])
 
   // ⌘N / Ctrl+N starts a new chat, ⌘K / Ctrl+K searches chats.
@@ -372,12 +370,6 @@ export default function Sidebar({
                 ].map((item) => (
                   <MenuItem key={item.label} icon={item.icon} label={item.label} onClick={() => { setShowAccount(false); item.run() }} />
                 ))}
-                {canLock && (
-                  <>
-
-                    <MenuItem icon="glassLock" label="Lock Atlas" onClick={() => { setShowAccount(false); window.dispatchEvent(new Event('app:lock')) }} />
-                  </>
-                )}
               </motion.div>
             </Popover.Content>
           </Popover.Portal>

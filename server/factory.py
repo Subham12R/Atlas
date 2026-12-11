@@ -110,7 +110,7 @@ MODELS = {
 IMAGE_GEN_PROVIDERS = ["openai", "gemini"]
 IMAGE_GEN_MODELS = {
     "openai": "gpt-image-1",
-    "gemini": "imagen-4.0-generate-001",
+    "gemini": "gemini-3.1-flash-image",
 }
 
 

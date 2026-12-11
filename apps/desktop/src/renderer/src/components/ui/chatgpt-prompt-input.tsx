@@ -4,7 +4,9 @@ import * as PopoverPrimitive from '@radix-ui/react-popover'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Csv01Icon, File01Icon, Pdf01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
-import { ApiError, friendlyErrorMessage, getConnections, transcribeAudio, type ConnectionsStatus, type DraftKind, type Toolkit } from '@/lib/api'
+import { ApiError, friendlyErrorMessage, getConnections, getVoiceSettings, transcribeAudio, type ConnectionsStatus, type DraftKind, type Toolkit } from '@/lib/api'
+import { bytesToBase64, toWav16k } from '@/lib/wav'
+
 import { connectToolkit, toolkitMeta } from '@/lib/connections'
 import ConnectTools, { ToolkitTile } from '@/components/ConnectTools'
 import { AudioLines, BookOpen, Check, ChevronRight, Code2, FileText, Globe, GraduationCap, ImagePlus, ListChecks, MoreHorizontal, Upload, Wrench } from 'lucide-react'
@@ -12,6 +14,8 @@ import { INTENT_OPTIONS, requestForIntent, type ChatIntent } from '@/lib/chat-in
 import { attachmentLimitError } from '@/lib/attachment-limits.mjs'
 import { MAX_PDF_BYTES, PdfTextError, extractPdfText, isPdf } from '@/lib/pdf-text'
 import type { ExecutionMode } from '@/lib/modes'
+/** A voice problem worth showing as written (permission, missing download). */
+class VoiceError extends Error {}
 
 // --- Utility Function & Radix Primitives ---
 type ClassValue = string | number | boolean | null | undefined
@@ -485,17 +489,36 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       }
     }, [])
 
+    /** Turn the recording into text with the engine chosen in Settings > Providers > Voice:
+     * macOS speech recognition (in the app), Whisper on this computer, or Groq Whisper. */
+    const recognize = async (blob: Blob): Promise<string> => {
+      const settings = await getVoiceSettings().catch(() => null)
+      const engine = settings?.engine ?? 'groq'
+      if (engine === 'apple' || engine === 'whisper') {
+        const wav = await toWav16k(blob)
+        if (engine === 'apple') {
+          const result = await window.api.dictate(wav, navigator.language)
+          if ('error' in result) throw new VoiceError(result.error)
+          return result.text
+        }
+        if (!settings?.whisper.installed) {
+          throw new VoiceError('Whisper isn\'t downloaded yet. Download it in Settings > Providers > Voice.')
+        }
+        return (await transcribeAudio(bytesToBase64(wav), 'audio/wav', 'whisper')).text
+      }
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onloadend = () => resolve((reader.result as string).split(',')[1] || '')
+        reader.onerror = reject
+        reader.readAsDataURL(blob)
+      })
+      return (await transcribeAudio(base64, blob.type.split(';')[0] || 'audio/webm', 'groq')).text
+    }
+
     const handleTranscription = async (blob: Blob): Promise<void> => {
       setIsTranscribing(true)
       try {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onloadend = () => resolve((reader.result as string).split(',')[1] || '')
-          reader.onerror = reject
-          reader.readAsDataURL(blob)
-        })
-        const mime = blob.type.split(';')[0] || 'audio/webm'
-        const { text } = await transcribeAudio(base64, mime)
+        const text = await recognize(blob)
         if (text && voiceSendRef.current && canSend && onSubmitPrompt) {
           // Voice mode: what was said is sent straight away.
           onSubmitPrompt(text.trim(), selectedTool, attachments, mode, draftKind, activePlugins.map(p => p.name))
@@ -507,8 +530,9 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         }
       } catch (err) {
         setVoiceError(
-          err instanceof ApiError && err.status === 400
-            ? 'Add a Groq API key in Profile > Advanced to enable voice typing.'
+          err instanceof VoiceError ? err.message
+          : err instanceof ApiError && err.status === 400 && /groq/i.test(err.message)
+            ? 'Add a Groq key in Settings > Providers > Voice, or switch voice to macOS or Whisper there.'
             : friendlyErrorMessage(err, 'Voice typing failed. Please try again.')
         )
       } finally {

@@ -88,7 +88,9 @@ class BrainAndAgentThinkingTests(unittest.TestCase):
         brain = Brain.__new__(Brain)
         brain.adapter = Writer()
         stored = []
-        brain.prepare_agent_turn = lambda prompt: ('', {'hits': []})
+        async def prepare(prompt):
+            return '', {'hits': []}
+        brain.prepare_agent_turn = prepare
 
         async def finish(prompt, text, recall, meta=None):
             stored.append(text)

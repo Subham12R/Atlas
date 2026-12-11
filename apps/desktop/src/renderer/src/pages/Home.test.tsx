@@ -203,6 +203,10 @@ it('routes Auto locally before creating a session and records the decision', asy
     allow_cloud: false, reasoning: 'medium', agent_mode: 'chat'
   })
   expect(JSON.parse(String(fetch.mock.calls[routeIndex]?.[1]?.body)).preference).toBeUndefined()
+  // The route reason now lives in the reply's "View agent details" dialog.
+  fireEvent.pointerDown(await screen.findByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false })
+  fireEvent.click(await screen.findByRole('button', { name: 'More actions' }))
+  fireEvent.click(await screen.findByText('View agent details'))
   expect(await screen.findByText(/deterministic text classification/)).toBeTruthy()
 })
 
@@ -392,12 +396,15 @@ it('follows an Auto tool call and sends the routed reasoning level', async () =>
   fireEvent.change(screen.getByPlaceholderText('Message Atlas...'), { target: { value: 'Latest news on the merger' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
   await screen.findByText('Fresh')
-  expect(screen.getByText(/Auto route: documentation · installed:7b · low reasoning · web search · needs current web info/)).toBeTruthy()
+  fireEvent.click(screen.getAllByRole('button', { name: 'More actions' }).at(-1)!)
+  fireEvent.click(await screen.findByText('View agent details'))
+  expect(await screen.findByText(/documentation · installed:7b · low reasoning · web search · needs current web info/)).toBeTruthy()
   const route = fetch.mock.calls.find(([url]) => String(url).endsWith('/routing/turn'))
   expect(JSON.parse(String(route?.[1]?.body))).toMatchObject({ reasoning: 'max' })
   const agent = fetch.mock.calls.find(([url]) => String(url).endsWith('/agent/stream'))
   expect(JSON.parse(String(agent?.[1]?.body))).toMatchObject({ mode: 'search_web', reasoning: 'low' })
   expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/messages/stream'))).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   // Settled (Retry only shows once sending ends), so no effect fires after teardown.
   await screen.findByRole('button', { name: 'Retry response' })
 })

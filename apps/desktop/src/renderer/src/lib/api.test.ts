@@ -131,7 +131,8 @@ it('routes Auto through the authenticated local API before selecting a session',
   expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:8000/routing/turn')
   expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer fixture-token' })
   expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
-    prompt: 'Fix this function', mode: 'auto', preference: { provider: 'local', model: 'installed:7b' }
+    prompt: 'Fix this function', mode: 'auto', preference: { provider: 'local', model: 'installed:7b' },
+    apps: 'write' // apps are readable; each change still asks unless the user turned that off
   })
 })
 

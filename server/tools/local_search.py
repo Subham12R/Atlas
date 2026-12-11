@@ -39,9 +39,26 @@ async def memory_search(context: ToolContext, params: MemoryInput) -> ToolResult
     })
 
 
+def _attachment_key(context: ToolContext, identifier: str) -> str | None:
+    """The attachment id for `identifier`: models often pass the file name instead."""
+    if identifier in context.attachments:
+        return identifier
+    named = [key for key, entry in context.attachments.items()
+             if entry.name.lower() == identifier.strip().lower()]
+    return named[0] if len(named) == 1 else None
+
+
+def _unknown(context: ToolContext, identifier: str) -> ValueError:
+    names = ', '.join(f'"{key}" ({entry.name})' for key, entry in context.attachments.items())
+    return ValueError(f'no attached file "{identifier[:100]}"; attachment ids: {names or "none"}')
+
+
 async def search_attached_files(context: ToolContext, params: AttachmentSearchInput) -> ToolResult:
-    if any(identifier not in context.attachments for identifier in params.attachment_ids):
-        raise ValueError('attachment not selected for this run')
+    keys = [_attachment_key(context, identifier) for identifier in params.attachment_ids]
+    for identifier, key in zip(params.attachment_ids, keys):
+        if key is None:
+            raise _unknown(context, identifier)
+    params = params.model_copy(update={'attachment_ids': keys})
     matches = []
     query = params.query.casefold()
     for identifier in params.attachment_ids:
@@ -64,9 +81,10 @@ async def search_attached_files(context: ToolContext, params: AttachmentSearchIn
 
 
 async def read_attached_file(context: ToolContext, params: AttachmentReadInput) -> ToolResult:
-    entry = context.attachments.get(params.attachment_id)
-    if not entry:
-        raise ValueError('attachment not selected for this run')
+    key = _attachment_key(context, params.attachment_id)
+    if key is None:
+        raise _unknown(context, params.attachment_id)
+    entry = context.attachments[key]
     return ToolResult(summary=f'Read {entry.name}', data={
         'filename': entry.name, 'section': f'characters {params.start}-{params.start + params.length}',
         'text': entry.content[params.start:params.start + params.length]

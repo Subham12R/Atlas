@@ -6,6 +6,7 @@ import { spring } from '@/lib/motion'
 import { RichButton } from '@/components/rich-button'
 import { BrandLogo, RuneIcon, type BrandSlug } from '@/components/ui/rune-icon'
 import { SettingsSection } from './SettingsLayout'
+import VoiceEngine from './VoiceEngine'
 import type { LocalRuntimeStatus } from '../../../../shared/localRuntime'
 import {
   ApiError,
@@ -527,6 +528,7 @@ export default function ProvidersPage(): React.JSX.Element {
   const [savedSearch, setSavedSearch] = useState(false)
 
   const [voiceConfigured, setVoiceConfigured] = useState(false)
+  const [voiceEngineLabel, setVoiceEngineLabel] = useState('—')
   const [voiceKeyInput, setVoiceKeyInput] = useState('')
   const [savingVoice, setSavingVoice] = useState(false)
   const [savedVoice, setSavedVoice] = useState(false)
@@ -566,7 +568,10 @@ export default function ProvidersPage(): React.JSX.Element {
 
   const refreshVoiceSettings = (): void => {
     getVoiceSettings()
-      .then((s) => setVoiceConfigured(s.configured))
+      .then((s) => {
+        setVoiceConfigured(s.configured)
+        setVoiceEngineLabel(s.engine === 'apple' ? 'macOS speech' : s.engine === 'whisper' ? 'Whisper (local)' : 'Groq Whisper')
+      })
       .catch(() => {})
   }
 
@@ -751,8 +756,8 @@ export default function ProvidersPage(): React.JSX.Element {
           {
             icon: <RuneIcon name="glassMic" size={14} />,
             label: 'Voice typing',
-            value: voiceConfigured ? 'Groq Whisper' : 'Not set',
-            ok: voiceConfigured
+            value: voiceEngineLabel,
+            ok: true
           }
         ].map((stat) => (
           <div
@@ -1085,7 +1090,7 @@ export default function ProvidersPage(): React.JSX.Element {
       {/* Web Search & Voice */}
       <SettingsSection
         title="Search & voice"
-        description="Web search backs Research and Auto lookups; Groq Whisper powers voice typing."
+        description="Web search backs Research and Auto lookups. Voice typing uses your Mac's speech recognition, Whisper on this computer, or Groq."
       >
         <div className="space-y-3 rounded-2xl border border-[#E4E4E7] bg-white p-4 dark:border-[#27272A] dark:bg-card">
           <div className="flex items-center justify-between">
@@ -1129,6 +1134,8 @@ export default function ProvidersPage(): React.JSX.Element {
           </div>
         </div>
 
+        <div className="mt-3"><VoiceEngine groqConfigured={voiceConfigured} /></div>
+
         <div className="mt-3 space-y-3 rounded-2xl border border-[#E4E4E7] bg-white p-4 dark:border-[#27272A] dark:bg-card">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -1137,7 +1144,7 @@ export default function ProvidersPage(): React.JSX.Element {
               </span>
               <div>
                 <h3 className="text-[13px] font-semibold text-[#18181B] dark:text-foreground">
-                  Voice typing · Groq Whisper
+                  Groq Whisper key (optional)
                 </h3>
                 <p className="text-[11px] text-[#71717A] dark:text-muted-foreground">
                   Backs the microphone dictation button via{' '}

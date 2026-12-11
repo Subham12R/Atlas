@@ -42,6 +42,10 @@ class AgentTurnRequest(StrictModel):
     images: list[ImagePart] | None = Field(default=None, max_length=4)
     recent: list[RecentTurn] = Field(default_factory=list, max_length=MAX_HISTORY_TURNS)
     attachments: list[TextAttachment] = Field(default_factory=list, max_length=5)
+    # Connected apps for this turn. 'write' (the default) lets the agent also propose changes
+    # (send, create, delete); with confirm_changes each one waits for the user's approval.
+    apps: Literal['off', 'read', 'write'] = 'write'
+    confirm_changes: bool = True
     reasoning: Literal['off', 'low', 'medium', 'high', 'max'] | None = None
 
     @model_validator(mode='after')
@@ -167,6 +171,21 @@ class ApprovalRequired(StrictModel):
     type: Literal['approval.required']
     run_id: str | None = None
     call_id: str = Field(min_length=1, max_length=200)
+    tool: str = Field(default='', max_length=120)
+    app: str = Field(default='', max_length=60)
+    summary: str = Field(default='', max_length=300)
+    arguments: str = Field(default='', max_length=2000)
+
+
+class ApprovalResolved(StrictModel):
+    type: Literal['approval.resolved']
+    run_id: str | None = None
+    call_id: str = Field(min_length=1, max_length=200)
+    approved: bool
+    # Set when the change ran without asking (the user turned confirmations off).
+    automatic: bool = False
+    tool: str | None = Field(default=None, max_length=120)
+    summary: str | None = Field(default=None, max_length=300)
 
 
 class AssistantDelta(StrictModel):
@@ -233,7 +252,7 @@ def reasoning_events(run_id: str | None, text: str) -> list[dict]:
 
 AgentEvent = Annotated[Union[RunStarted, PlanReady, PlanDegraded, ToolStarted,
                              ToolCompleted, ToolFailed, ToolProgress, SourceFound,
-                             AttachmentFound, ApprovalRequired, AssistantDelta, ReasoningDelta,
+                             AttachmentFound, ApprovalRequired, ApprovalResolved, AssistantDelta, ReasoningDelta,
                              RunCompleted, RunFailed, RunCancelled], Field(discriminator='type')]
 AgentEventAdapter = TypeAdapter(AgentEvent)
 
@@ -249,6 +268,8 @@ class ToolContext(StrictModel):
     attachments: dict[str, TextAttachment] = Field(default_factory=dict, exclude=True)
     sources: dict[str, dict] = Field(default_factory=dict, exclude=True)
     approved_calls: frozenset[str] = frozenset()
+    # False when the user chose "don't ask" for app changes: writes run without a prompt.
+    confirm_changes: bool = True
     attachment_source_counter: int = 0
     degraded_reason: str | None = None
 

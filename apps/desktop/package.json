@@ -1,6 +1,6 @@
 {
   "name": "atlas",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Atlas -- a desktop AI assistant for all your day to day work",
   "main": "./out/main/index.js",
   "author": "Subham12R",
@@ -21,7 +21,8 @@
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build && npm run build:server && electron-builder --dir",
     "build:win": "npm run build && npm run build:server && electron-builder --win",
-    "build:mac": "npm run build && npm run build:server && electron-builder --mac --arm64",
+    "build:mac": "npm run build && npm run build:server && node scripts/build-dictate.mjs && electron-builder --mac --arm64",
+    "build:dictate": "node scripts/build-dictate.mjs",
     "build:linux": "npm run build && npm run build:server && electron-builder --linux",
     "icons": "node scripts/build-rune-icons.mjs"
   },

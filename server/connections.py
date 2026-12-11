@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 
@@ -38,8 +39,12 @@ FEATURED = [
 ]
 
 _SESSION_TTL = 20 * 60
-_session: dict | None = None  # {"key": (toolkits...), "url", "headers", "at"}
-_tools_cache: dict | None = None  # {"key", "tools", "at"}
+_sessions: dict[str, dict] = {}  # toolkit -> {"url", "headers", "at"}
+_tools_cache: dict | None = None  # {"tools", "unavailable", "at"}
+# Composio's preload "all" is capped at 1000 tools; bigger toolkits (GitHub) fall back to the
+# toolkit's "important" tools.
+_PRELOAD_FALLBACK_LIMIT = 100
+_fallback_preload: dict[str, list[str]] = {}  # toolkit -> its important tools, once "all" failed
 
 
 class ConnectionError_(RuntimeError):
@@ -125,8 +130,9 @@ def _fail(response: httpx.Response, action: str) -> ConnectionError_:
 
 
 def clear_cache() -> None:
-    global _session, _tools_cache
-    _session = None
+    global _tools_cache
+    _sessions.clear()
+    _fallback_preload.clear()
     _tools_cache = None
 
 
@@ -201,20 +207,34 @@ async def disconnect(toolkit: str) -> int:
 
 # ---- Agent tools over Composio's MCP server ----
 
-async def _mcp_session(toolkits: tuple[str, ...]) -> dict:
-    """A cached tool-router session for the connected toolkits: {url, headers}."""
-    global _session
+async def _important_tools(toolkit: str) -> list[str]:
+    """Composio's curated "important" tools for a toolkit (its most-used actions)."""
+    key = _require_key()
+    async with _client(key) as client:
+        response = await client.get("/api/v3/tools", params={
+            "toolkit_slug": toolkit, "important": "true", "limit": _PRELOAD_FALLBACK_LIMIT})
+    if response.status_code != 200:
+        raise _fail(response, f"list {toolkit} tools")
+    return [str(item["slug"]) for item in response.json().get("items", []) if item.get("slug")]
+
+
+async def _mcp_session(toolkit: str, preload: list[str] | str | None = None) -> dict:
+    """A cached tool-router session for one connected toolkit: {url, headers}. One session per
+    app, so one app's failure (or size) never takes the others down."""
     now = time.monotonic()
-    if _session and _session["key"] == toolkits and now - _session["at"] < _SESSION_TTL:
-        return _session
+    cached = _sessions.get(toolkit)
+    if cached and now - cached["at"] < _SESSION_TTL:
+        return cached
+    if preload is None:
+        preload = _fallback_preload.get(toolkit, "all")
     key = _require_key()
     async with _client(key) as client:
         response = await client.post("/api/v3.1/tool_router/session", json={
             "user_id": user_id(),
-            "toolkits": {"enable": list(toolkits)},
+            "toolkits": {"enable": [toolkit]},
             "manage_connections": {"enable": False},
             "workbench": {"enable": False},
-            "preload": {"tools": "all"},
+            "preload": {"tools": preload},
             "search": {"enable": False},
             "execute": {"enable_multi_execute": False},
         })
@@ -223,26 +243,41 @@ async def _mcp_session(toolkits: tuple[str, ...]) -> dict:
     mcp = response.json().get("mcp") or {}
     if not str(mcp.get("url", "")).startswith("https://"):
         raise ConnectionError_("Composio returned no MCP endpoint.")
-    _session = {"key": toolkits, "url": mcp["url"],
-                "headers": {"x-api-key": key, **(mcp.get("headers") or {})}, "at": now}
-    return _session
+    session = {"url": mcp["url"], "headers": {"x-api-key": key, **(mcp.get("headers") or {})},
+               "at": now}
+    _sessions[toolkit] = session
+    return session
 
 
-async def _with_mcp(work):
-    """Run `work(session)` against a live MCP client session for the connected toolkits."""
+def _root_cause(error: BaseException) -> BaseException:
+    while getattr(error, "exceptions", None):
+        error = error.exceptions[0]
+    return error
+
+
+async def _with_mcp(work, toolkit: str, preload: list[str] | None = None):
+    """Run `work(session)` against a live MCP client session for one toolkit. Transport and
+    protocol failures surface as ConnectionError_ with the underlying reason."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
     from mcp.shared._httpx_utils import create_mcp_http_client
 
-    toolkits = tuple(sorted({a["toolkit"] for a in await active_accounts()}))
-    if not toolkits:
-        raise ConnectionError_("No apps are connected.")
-    endpoint = await _mcp_session(toolkits)
-    async with create_mcp_http_client(headers=endpoint["headers"]) as http:
-        async with streamable_http_client(endpoint["url"], http_client=http) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                return await work(session)
+    endpoint = await _mcp_session(toolkit, preload)
+    try:
+        async with create_mcp_http_client(headers=endpoint["headers"]) as http:
+            async with streamable_http_client(endpoint["url"], http_client=http) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    return await work(session)
+    except ConnectionError_:
+        raise
+    except Exception as error:  # noqa: BLE001 - MCP raises ExceptionGroups of transport errors
+        _sessions.pop(toolkit, None)
+        cause = _root_cause(error)
+        if isinstance(cause, ConnectionError_):
+            raise cause from error
+        raise ConnectionError_(f"{toolkit.title()} tools are unavailable right now "
+                               f"({str(cause)[:160] or type(cause).__name__}).") from error
 
 
 def _read_only(tool) -> bool:
@@ -250,42 +285,99 @@ def _read_only(tool) -> bool:
     return bool(hints and getattr(hints, "read_only_hint", None) is True)
 
 
-async def read_tools(refresh: bool = False) -> list[dict]:
-    """Read-only tools of the connected apps: [{name, description, input_schema}]."""
+async def _list_tools(session) -> list:
+    from mcp import types as mcp_types
+    tools, cursor = [], None
+    while True:
+        page = await session.list_tools(params=mcp_types.PaginatedRequestParams(cursor=cursor)
+                                        if cursor else None)
+        tools.extend(page.tools)
+        cursor = getattr(page, "next_cursor", None)
+        if not cursor:
+            return tools
+
+
+async def _toolkit_tools(toolkit: str) -> list[dict]:
+    try:
+        tools = await _with_mcp(_list_tools, toolkit)
+    except ConnectionError_:
+        # Over Composio's preload cap (or a flaky listing): load the toolkit's important tools.
+        important = await _important_tools(toolkit)
+        if not important:
+            raise
+        _sessions.pop(toolkit, None)
+        try:
+            tools = await _with_mcp(_list_tools, toolkit, important)
+        except ConnectionError_ as error:
+            # Composio's catalog can list slugs its sessions reject: drop the ones it names.
+            match = re.search(r"Invalid preload tool slugs: ([A-Z0-9_, ]+)", str(error))
+            if not match:
+                raise
+            rejected = {slug.strip() for slug in match.group(1).split(",")}
+            important = [slug for slug in important if slug not in rejected]
+            if not important:
+                raise
+            _sessions.pop(toolkit, None)
+            tools = await _with_mcp(_list_tools, toolkit, important)
+        _fallback_preload[toolkit] = important
+    return [{"name": t.name, "description": (t.description or "")[:400], "toolkit": toolkit,
+             "input_schema": getattr(t, "input_schema", None) or {}, "read_only": _read_only(t)}
+            for t in tools]
+
+
+async def read_tools(refresh: bool = False, include_writes: bool = False) -> list[dict]:
+    """Tools of the connected apps: [{name, description, toolkit, input_schema, read_only}].
+    Only read-only ones unless include_writes. An app whose tools cannot be loaded is left out
+    and named in unavailable_apps()."""
     global _tools_cache
     now = time.monotonic()
-    if not refresh and _tools_cache and now - _tools_cache["at"] < _SESSION_TTL:
-        return _tools_cache["tools"]
+    if refresh or not _tools_cache or now - _tools_cache["at"] >= _SESSION_TTL:
+        toolkits = sorted({a["toolkit"] for a in await active_accounts()})
+        if not toolkits:
+            raise ConnectionError_("No apps are connected.")
+        results = await asyncio.gather(*(_toolkit_tools(t) for t in toolkits), return_exceptions=True)
+        out: list[dict] = []
+        unavailable: dict[str, str] = {}
+        for toolkit, result in zip(toolkits, results):
+            if isinstance(result, BaseException):
+                unavailable[toolkit] = str(result)[:300] if isinstance(result, ConnectionError_) \
+                    else f"{toolkit.title()} tools could not be loaded."
+            else:
+                out.extend(result)
+        if not out and unavailable:
+            raise ConnectionError_(" ".join(unavailable.values())[:300])
+        # A listing with a failed app expires after 30 s, so that app is retried soon.
+        expires_in = _SESSION_TTL if not unavailable else 30
+        _tools_cache = {"tools": out, "unavailable": unavailable, "at": now - _SESSION_TTL + expires_in}
+    cached = _tools_cache["tools"]
+    return cached if include_writes else [t for t in cached if t.get("read_only")]
 
-    async def collect(session):
-        tools, cursor = [], None
-        while True:
-            from mcp import types as mcp_types
-            page = await session.list_tools(params=mcp_types.PaginatedRequestParams(cursor=cursor)
-                                            if cursor else None)
-            tools.extend(page.tools)
-            cursor = getattr(page, "next_cursor", None)
-            if not cursor:
-                return tools
 
-    tools = await _with_mcp(collect)
-    out = [{"name": t.name, "description": (t.description or "")[:400],
-            "input_schema": getattr(t, "input_schema", None) or {}}
-           for t in tools if _read_only(t)]
-    _tools_cache = {"tools": out, "at": now}
-    return out
+def unavailable_apps() -> dict[str, str]:
+    """Apps whose tools failed to load in the last listing: {toolkit: reason}."""
+    return dict((_tools_cache or {}).get("unavailable") or {})
 
 
 async def run_read_tool(name: str, arguments: dict) -> dict:
     """Call one read-only tool; refuses any tool not marked read-only by the server."""
-    allowed = {t["name"] for t in await read_tools()}
-    if name not in allowed:
-        raise ConnectionError_(f"{name} is not an available read-only app tool.")
+    return await run_tool(name, arguments, allow_write=False)
+
+
+async def run_tool(name: str, arguments: dict, allow_write: bool) -> dict:
+    """Call one app tool. Tools the server does not mark read-only need allow_write, which the
+    agent sets only after the user approved this exact call."""
+    tools = {t["name"]: t for t in await read_tools(include_writes=True)}
+    tool = tools.get(name)
+    if tool is None:
+        raise ConnectionError_(f"{name} is not an available app tool.")
+    if not tool["read_only"] and not allow_write:
+        raise ConnectionError_(f"{name} is not a read-only app tool: changing data needs your approval.")
 
     async def call(session):
         return await asyncio.wait_for(session.call_tool(name, arguments=arguments), timeout=45)
 
-    result = await _with_mcp(call)
+    toolkit = tool.get("toolkit") or name.split("_")[0].lower()
+    result = await _with_mcp(call, toolkit)
     if result.is_error:
         text = " ".join(getattr(block, "text", "") for block in result.content)[:300]
         raise ConnectionError_(text or f"{name} failed.")

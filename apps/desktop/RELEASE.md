@@ -1,3 +1,50 @@
+# Atlas 2.1.0
+
+**Atlas can now act in your apps, listen with on-device dictation, and keep long chats going.**
+
+## Connected apps that can act, with your permission
+
+- Atlas reads your connected apps (Gmail, GitHub, Calendar, Notion and more) whenever a question needs them, with no special mode.
+- It can now also make changes: send an email, create an issue, schedule a meeting.
+- **Permission mode:** *Ask before changes* (default) shows exactly what will be sent, with Allow / Decline. *Don't ask* runs changes straight away and lists each one under the reply.
+- Each app loads in its own session, so one app can no longer take the others down. This fixes "Gmail tool unavailable" when GitHub was also connected.
+- A cleaner Connections page, with app cards in a grid.
+
+## Context compaction
+
+- When a chat outgrows the model's history, older messages are summarized into a short brief instead of being dropped. The brief keeps goals, decisions, exact names and numbers, preferences and open items.
+- A **Compact** button in the context meter does this on demand.
+- The context meter measures the model that actually answered, uses your local model's context length, and counts tools and files.
+
+## Models
+
+- **Default model and favourites** in the model menu.
+- **Model folders:** see the default folders Atlas scans, add your own, and import GGUF files into Ollama in one click.
+- Ollama quantization tags it cannot pull directly (such as `Q4`) are downloaded and imported file by file.
+- When the local model server is off, Atlas offers **Load model** or **Use cloud this time** instead of an error.
+- Auto with cloud allowed now sends heavier work (search, research, files, tools, long prompts) to the cloud model and keeps quick chat local.
+- A redesigned **Customise model** dialog.
+
+## Replies
+
+- A ChatGPT-style action row: copy, rate, read aloud, share, retry, and **View agent details**. Agent details show the model, mode, reasoning, route, context use, memory, sources, steps and grounding.
+- Citations are normalized (`[S1-S3]`, `[^S1]`, `[A1:p2]` and similar).
+- More precise system prompts: conversational for everyday questions, rigorous when facts matter.
+- Agent runs that use up their tool budget now answer from what they gathered instead of failing.
+
+## Voice
+
+- On a Mac, dictation defaults to Apple's on-device speech recognition.
+- On Windows, Whisper is the default and can be downloaded from Settings. Whisper is also available on a Mac.
+- Groq Whisper remains optional.
+
+## Settings
+
+- New **Shortcuts** and **Help** pages; ⌘, opens Settings, ⌘. stops a reply and ⌘/ focuses the message box.
+- The app lock has been removed.
+
+---
+
 # Atlas 2.0.1
 
 **A more capable, connected, and personal AI workspace.**

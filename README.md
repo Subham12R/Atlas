@@ -70,7 +70,9 @@ The retrieval pipeline includes:
 - Reciprocal rank fusion.
 - Relevance-aware passage reranking.
 - Selective pruning of weak retrieval candidates.
+- Local answerability check that drops document passages unlikely to answer the question.
 - Source-scoped citation validation.
+- Claim-level grounding checks against the cited source text.
 - Conversation-aware memory retrieval.
 
 ### Benchmark Results
@@ -368,7 +370,12 @@ Memory can be retrieved across conversations while preserving source provenance.
 
 Memory citations use `[M#]` identifiers. Document citations use `[D#]` identifiers.
 
-Citation validation checks whether a reference was issued for the current response; it does not guarantee that every generated claim is correct.
+Atlas checks citations in two steps:
+
+1. **Citation validation** removes any reference that was not issued for the current response.
+2. **Claim grounding** compares each cited sentence with the text of its source and labels it supported, partial, or unsupported. Numbers and identifiers must match exactly.
+
+Grounding uses word overlap, not full factual entailment, so it can miss a reversed meaning such as a dropped "not". It covers cited sentences only, and it reports unsupported claims rather than blocking them.
 
 Deleting a conversation removes its associated memory records.
 
